@@ -1,6 +1,6 @@
 [package]
 name = "colibri-img"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Colibri IMG: visor y editor rápido de imágenes"
 build = "build.rs"
@@ -30,3 +30,7 @@ strip = true
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+winreg = { version = "0.56", default-features = false }

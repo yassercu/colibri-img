@@ -16,6 +16,8 @@ mod icons;
 mod loader;
 mod panels;
 mod settings;
+mod shell_dialog;
+mod shell_integration;
 mod shortcuts;
 mod strings;
 mod tasks;

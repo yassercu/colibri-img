@@ -8,6 +8,7 @@ use crate::app::{ColibriApp, PendingAction};
 use crate::editor::aspect::AspectPreset;
 use crate::editor::resize::{MAX_SIDE_PX, ResizeState, Unit, px_to_cm};
 use crate::error::file_label;
+use crate::shell_dialog::ShellDialogState;
 use crate::strings;
 
 pub enum Dialog {
@@ -17,6 +18,7 @@ pub enum Dialog {
     Resize(Box<ResizeState>),
     Working(&'static str),
     Help,
+    Shell(Box<ShellDialogState>),
 }
 
 impl Dialog {
@@ -80,7 +82,7 @@ enum Choice {
     Cancel,
 }
 
-fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
+pub(crate) fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let selection = ui.visuals().selection;
     ui.add(
         egui::Button::new(RichText::new(text).color(selection.stroke.color))
@@ -102,6 +104,7 @@ impl ColibriApp {
                 Dialog::Working(text)
             }
             Dialog::Help => help_window(ctx),
+            Dialog::Shell(state) => self.shell_dialog(ctx, state),
         };
         // Si el manejador abrió otro diálogo por su cuenta, ese tiene prioridad.
         if self.dialog.is_none() {

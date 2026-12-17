@@ -20,6 +20,7 @@ use crate::folder::{self, FolderState, SUPPORTED_EXTENSIONS};
 use crate::gallery::{Gallery, GalleryAction};
 use crate::loader::{ImageLoader, LoadEvent, LoadedImage};
 use crate::settings::{self, Settings};
+use crate::shell_dialog::ShellDialogState;
 use crate::strings;
 use crate::tasks::{TaskKind, TaskOutcome, TaskRunner};
 use crate::theme;
@@ -79,6 +80,7 @@ pub enum Action {
     ToggleEdit,
     ToggleBars,
     ToggleHelp,
+    ToggleShellIntegration,
     SetTool(Tool),
     Geo(GeoOp),
     OpenResize,
@@ -745,6 +747,13 @@ impl ColibriApp {
                     Dialog::None
                 } else {
                     Dialog::Help
+                };
+            }
+            Action::ToggleShellIntegration => {
+                self.dialog = if matches!(self.dialog, Dialog::Shell(_)) {
+                    Dialog::None
+                } else {
+                    Dialog::Shell(Box::new(ShellDialogState::open()))
                 };
             }
             Action::SetTool(tool) => {

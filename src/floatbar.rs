@@ -350,6 +350,9 @@ fn settings_menu(
     if ui.button("Atajos de teclado (F1)").clicked() {
         actions.push(Action::ToggleHelp);
     }
+    if cfg!(windows) && ui.button("Integración con Windows…").clicked() {
+        actions.push(Action::ToggleShellIntegration);
+    }
     SettingsChoice {
         position,
         dark,
