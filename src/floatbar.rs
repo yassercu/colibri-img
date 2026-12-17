@@ -27,13 +27,25 @@ impl ColibriApp {
     }
 
     fn bar_wanted(&self, ctx: &egui::Context) -> bool {
-        if !self.show_bars {
-            return false;
-        }
+        self.show_bars && self.controls_wanted(ctx)
+    }
+
+    /// Opacidad (0-1) del título y los botones de ventana: se atenúan junto con la barra.
+    pub(crate) fn chrome_opacity(&self, ctx: &egui::Context) -> f32 {
+        ctx.animate_bool_with_time(
+            Id::unique("colibri_chrome_visibility"),
+            self.controls_wanted(ctx),
+            FADE_SECONDS,
+        )
+    }
+
+    /// ¿Deben verse los controles flotantes (barra, título y botones de ventana)?
+    fn controls_wanted(&self, ctx: &egui::Context) -> bool {
         let idle = self.last_activity.elapsed();
         let pinned = !self.settings.auto_hide_bar
             || self.doc.is_none()
             || self.bar_hovered
+            || self.chrome_hovered
             || self.bar_drag.is_some()
             || Popup::is_any_open(ctx);
         let wanted = pinned || idle < AUTO_HIDE_AFTER;
@@ -227,15 +239,14 @@ impl ColibriApp {
             .map_or(vec2(800.0, 600.0), |rect| rect.size());
         let percent = doc.view.percent(canvas, vec2(w as f32, h as f32));
         let text = format!(
-            "{}  ·  {}  ·  {}  ·  {}  ·  {percent:.0} %",
-            doc.name(),
+            "{}  ·  {}  ·  {}  ·  {percent:.0} %",
             strings::dimensions(w, h),
             strings::format_bytes(doc.file_size),
             doc.format_label,
         );
         Area::new(Id::unique("colibri_info_chip"))
             .order(Order::Foreground)
-            .anchor(egui::Align2::LEFT_TOP, vec2(16.0, 14.0))
+            .anchor(egui::Align2::LEFT_TOP, vec2(12.0, 44.0))
             .interactable(false)
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);

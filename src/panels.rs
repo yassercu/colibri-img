@@ -1,6 +1,6 @@
 //! Modo Edición: barra de herramientas superior, panel de propiedades y barra de acciones.
 
-use egui::{Color32, Margin, Panel, RichText, Sense, Stroke, Ui, Vec2, vec2};
+use egui::{Color32, Margin, Panel, Rect, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
 use crate::app::{Action, ColibriApp};
 use crate::editor::annotations::Shape;
@@ -11,6 +11,7 @@ use crate::export::ExportFormat;
 use crate::icons::{Icon, icon_button, icon_button_enabled};
 use crate::strings;
 use crate::theme;
+use crate::window_chrome;
 
 const SWATCH_SIZE: f32 = 20.0;
 const SIDE_PANEL_WIDTH: f32 = 224.0;
@@ -47,14 +48,34 @@ impl ColibriApp {
         let name = doc.name();
         let dirty = doc.editor.is_dirty();
         let panel_open = self.side_panel_open;
+        let maximized = self.maximized;
+        let fullscreen = self.fullscreen;
+        let logo = self.logo.clone();
         let mut toggle_panel = false;
+        let mut window_actions = Vec::new();
         Panel::top("edit_top_bar")
             .frame(bar_frame(ui))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
+                // Sin barra de título nativa: la franja libre de esta barra mueve la ventana.
+                // Se registra antes que los botones para que estos tengan prioridad.
+                let row = Rect::from_min_size(
+                    ui.cursor().min,
+                    vec2(ui.available_width(), crate::icons::BUTTON_SIDE),
+                );
+                let drag = ui.interact(
+                    row,
+                    egui::Id::unique("edit_window_drag"),
+                    Sense::click_and_drag(),
+                );
+                window_chrome::handle_title_response(ui.ctx(), &drag, actions);
                 egui::Sides::new().show(
                     ui,
                     |ui| {
+                        if let Some(logo) = &logo {
+                            ui.add(window_chrome::logo_image(logo));
+                            ui.add_space(4.0);
+                        }
                         let mut tool_button = |ui: &mut Ui, tool: Tool| {
                             if icon_button(ui, tool.icon(), current == tool, tool.label()).clicked()
                             {
@@ -92,6 +113,10 @@ impl ColibriApp {
                         }
                     },
                     |ui| {
+                        if !fullscreen {
+                            window_chrome::window_buttons(ui, maximized, true, &mut window_actions);
+                            ui.separator();
+                        }
                         if icon_button(ui, Icon::Sliders, panel_open, strings::TIP_TOGGLE_PANEL)
                             .clicked()
                         {
@@ -105,6 +130,7 @@ impl ColibriApp {
                     },
                 );
             });
+        actions.extend(window_actions);
         if toggle_panel {
             self.side_panel_open = !self.side_panel_open;
         }

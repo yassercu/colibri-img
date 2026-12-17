@@ -8,6 +8,7 @@ use crate::app::{ColibriApp, PendingAction};
 use crate::editor::aspect::AspectPreset;
 use crate::editor::resize::{MAX_SIDE_PX, ResizeState, Unit, px_to_cm};
 use crate::error::file_label;
+use crate::file_info::FileInfo;
 use crate::shell_dialog::ShellDialogState;
 use crate::strings;
 
@@ -19,6 +20,7 @@ pub enum Dialog {
     Working(&'static str),
     Help,
     Shell(Box<ShellDialogState>),
+    Properties(Box<FileInfo>),
 }
 
 impl Dialog {
@@ -39,7 +41,7 @@ impl Dialog {
 }
 
 /// Atajos de teclado mostrados en la ayuda.
-const SHORTCUTS: [(&str, &str); 31] = [
+const SHORTCUTS: [(&str, &str); 35] = [
     ("Ctrl+O", "Abrir imagen"),
     ("← / →", "Imagen anterior / siguiente"),
     ("Inicio / Fin", "Primera / última imagen de la carpeta"),
@@ -49,6 +51,14 @@ const SHORTCUTS: [(&str, &str); 31] = [
     ("F11", "Pantalla completa"),
     ("Rueda del ratón", "Zoom hacia el cursor"),
     ("Doble clic", "Alternar ajustar a ventana y 100 %"),
+    (
+        "Clic derecho",
+        "Menú contextual de la imagen o la miniatura (señalizar, recortar, girar, abrir con…)",
+    ),
+    (
+        "Arrastrar / doble clic arriba",
+        "Mover la ventana / maximizar o restaurar (zona libre superior)",
+    ),
     ("Arrastrar / Espacio+arrastrar", "Desplazar la imagen"),
     ("+  /  -", "Acercar / alejar"),
     ("0  /  1", "Ajustar a la ventana / tamaño real"),
@@ -62,13 +72,21 @@ const SHORTCUTS: [(&str, &str); 31] = [
     ("Doble clic en texto", "Editar el texto"),
     ("Ctrl+←  /  Ctrl+→", "Girar 90° a la izquierda / derecha"),
     ("Mayús+H  /  Mayús+V", "Voltear horizontal / vertical"),
-    ("Ctrl+R", "Redimensionar"),
+    (
+        "Ctrl+R",
+        "Redimensionar (Edición) / girar a la derecha (Vista)",
+    ),
     ("Ctrl+Z", "Deshacer"),
     ("Ctrl+Y  /  Ctrl+Mayús+Z", "Rehacer"),
     ("Ctrl+C", "Copiar la imagen con anotaciones"),
+    ("Ctrl+Mayús+C", "Copiar la ruta del archivo"),
+    ("Ctrl+E", "Abrir con… (selector de Windows)"),
     ("Ctrl+S", "Guardar"),
     ("Ctrl+Mayús+S", "Guardar como…"),
-    ("Esc", "Cancelar la acción en curso o volver a la vista"),
+    (
+        "Esc",
+        "Cerrar menú o diálogo; cancelar; galería/Edición → Vista; en Vista cierra la ventana",
+    ),
     ("F1", "Mostrar u ocultar esta ayuda"),
     ("Galería: flechas", "Mover la selección"),
     ("Galería: Enter / doble clic", "Abrir en grande"),
@@ -105,6 +123,7 @@ impl ColibriApp {
             }
             Dialog::Help => help_window(ctx),
             Dialog::Shell(state) => self.shell_dialog(ctx, state),
+            Dialog::Properties(info) => properties_dialog(ctx, info),
         };
         // Si el manejador abrió otro diálogo por su cuenta, ese tiene prioridad.
         if self.dialog.is_none() {
@@ -370,6 +389,40 @@ fn resize_fields(ui: &mut Ui, state: &mut ResizeState) {
             state.reset();
         }
     });
+}
+
+/// Propiedades del archivo: se cierra con Esc, clic fuera o el botón.
+fn properties_dialog(ctx: &egui::Context, info: Box<FileInfo>) -> Dialog {
+    let mut close = false;
+    let modal = Modal::new(Id::unique("dialog_properties")).show(ctx, |ui| {
+        ui.set_width(440.0);
+        ui.heading("Propiedades");
+        ui.add_space(8.0);
+        egui::Grid::new("properties_grid")
+            .num_columns(2)
+            .spacing([16.0, 6.0])
+            .show(ui, |ui| {
+                for (label, value) in info.rows() {
+                    ui.label(RichText::new(label).weak());
+                    ui.add(egui::Label::new(value).wrap());
+                    ui.end_row();
+                }
+            });
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if primary_button(ui, "Cerrar").clicked() {
+                close = true;
+            }
+            if ui.button("Copiar ruta").clicked() {
+                ctx.copy_text(info.path.display().to_string());
+            }
+        });
+    });
+    if close || modal.should_close() {
+        Dialog::None
+    } else {
+        Dialog::Properties(info)
+    }
 }
 
 fn working_dialog(ctx: &egui::Context, text: &str) {

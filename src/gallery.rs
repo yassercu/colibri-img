@@ -8,6 +8,7 @@ use egui::{
     TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
+use crate::context_menu::{self, ThumbCommand};
 use crate::error::file_label;
 use crate::loader::{THUMB_SIDE, ThumbPool};
 use crate::theme;
@@ -37,6 +38,11 @@ pub enum GalleryAction {
     None,
     /// Abrir la imagen con este índice en el visor.
     Open(usize),
+    /// Orden elegida en el menú del clic derecho de una miniatura.
+    Context {
+        index: usize,
+        command: ThumbCommand,
+    },
 }
 
 pub struct Gallery {
@@ -223,6 +229,9 @@ impl Gallery {
         let mut wanted: Vec<PathBuf> = Vec::new();
         let mut clicked: Option<usize> = None;
         let mut double_clicked: Option<usize> = None;
+        let mut right_clicked: Option<usize> = None;
+        let mut menu_command: Option<(usize, ThumbCommand)> = None;
+        let menu_entries = context_menu::gallery_entries();
         let output = area.show_rows(ui, cell.y, rows, |ui, range| {
             for row in range {
                 ui.horizontal(|ui| {
@@ -246,6 +255,14 @@ impl Gallery {
                         if response.double_clicked() {
                             double_clicked = Some(index);
                         }
+                        if response.secondary_clicked() {
+                            right_clicked = Some(index);
+                        }
+                        response.context_menu(|ui| {
+                            if let Some(command) = context_menu::show_entries(ui, &menu_entries) {
+                                menu_command = Some((index, command));
+                            }
+                        });
                     }
                 });
             }
@@ -255,8 +272,14 @@ impl Gallery {
         if let Some(index) = clicked {
             self.selected = index;
         }
+        if let Some(index) = right_clicked {
+            self.selected = index;
+        }
         if let Some(index) = double_clicked {
             action = GalleryAction::Open(index);
+        }
+        if let Some((index, command)) = menu_command {
+            action = GalleryAction::Context { index, command };
         }
         self.pool.request(wanted);
         action

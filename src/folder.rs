@@ -62,6 +62,32 @@ pub struct FolderState {
     pub index: usize,
 }
 
+/// ¿Es `target` una navegación «hacia delante» respecto a `current` (con vuelta al final)?
+pub fn is_forward(current: usize, target: usize, len: usize) -> bool {
+    len == 0 || (target + len - current) % len <= len / 2
+}
+
+/// Índices que conviene precargar alrededor de `index`, primero los de la dirección de avance:
+/// los dos siguientes y el anterior (o al revés), sin repetir ni incluir `index`.
+pub fn preload_order(index: usize, len: usize, forward: bool) -> Vec<usize> {
+    if len < 2 {
+        return Vec::new();
+    }
+    let step = |offset: isize| (index as isize + offset).rem_euclid(len as isize) as usize;
+    let candidates = if forward {
+        [step(1), step(-1), step(2)]
+    } else {
+        [step(-1), step(1), step(-2)]
+    };
+    let mut order: Vec<usize> = Vec::with_capacity(3);
+    for candidate in candidates {
+        if candidate != index && !order.contains(&candidate) {
+            order.push(candidate);
+        }
+    }
+    order
+}
+
 impl FolderState {
     /// Construye el estado situando `current` en la lista (se añade si no estaba).
     pub fn new(mut files: Vec<PathBuf>, current: &Path) -> Self {
@@ -116,6 +142,28 @@ mod tests {
         let mut files = paths(&["img10.png", "img2.png", "img1.png"]);
         sort_natural(&mut files);
         assert_eq!(files, paths(&["img1.png", "img2.png", "img10.png"]));
+    }
+
+    #[test]
+    fn preload_goes_two_ahead_and_one_behind_in_the_travel_direction() {
+        assert_eq!(preload_order(5, 10, true), vec![6, 4, 7]);
+        assert_eq!(preload_order(5, 10, false), vec![4, 6, 3]);
+    }
+
+    #[test]
+    fn preload_wraps_around_and_never_repeats_or_includes_the_current() {
+        assert_eq!(preload_order(9, 10, true), vec![0, 8, 1]);
+        assert_eq!(preload_order(0, 2, true), vec![1]);
+        assert_eq!(preload_order(0, 3, true), vec![1, 2]);
+        assert!(preload_order(0, 1, true).is_empty());
+    }
+
+    #[test]
+    fn forward_detection_handles_wrap_around() {
+        assert!(is_forward(3, 4, 10));
+        assert!(!is_forward(3, 2, 10));
+        assert!(is_forward(9, 0, 10));
+        assert!(!is_forward(0, 9, 10));
     }
 
     #[test]

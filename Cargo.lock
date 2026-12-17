@@ -609,14 +609,16 @@ dependencies = [
 
 [[package]]
 name = "colibri-img"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "ab_glyph",
  "arboard",
  "eframe",
  "egui",
+ "fast_image_resize",
  "image",
  "natord",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
@@ -625,6 +627,8 @@ dependencies = [
  "windows-sys 0.101.0",
  "winreg",
  "winres",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1041,6 +1045,18 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "cfg-if",
+ "document-features",
+ "num-traits",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

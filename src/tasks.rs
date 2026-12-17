@@ -1,4 +1,4 @@
-//! Tareas de fondo puntuales: guardar, copiar, redimensionar y listar carpetas.
+//! Tareas de fondo puntuales: guardar, copiar, redimensionar, convertir y listar carpetas.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -16,6 +16,9 @@ pub enum TaskKind {
     Copy,
     Resize,
     ScanFolder,
+    Convert,
+    /// Textura nítida o refrescada tras una edición.
+    Texture,
 }
 
 pub enum TaskOutcome {
@@ -26,7 +29,16 @@ pub enum TaskOutcome {
         format: ExportFormat,
     },
     Copied,
+    /// Archivo convertido a otro formato sin abrirlo en el visor.
+    /// `None` si el usuario cerró el selector de archivos sin elegir destino.
+    Converted(Option<(PathBuf, u64)>),
     Resized(RgbaImage),
+    /// Textura lista para subir a la GPU, construida fuera del hilo de la interfaz.
+    Texture {
+        path: PathBuf,
+        revision: u64,
+        color: egui::ColorImage,
+    },
     FolderScanned {
         for_path: PathBuf,
         files: Vec<PathBuf>,

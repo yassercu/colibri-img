@@ -1,6 +1,6 @@
 //! Atajos de teclado: se traducen a `Action` y se ejecutan con el mismo código que los botones.
 
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Popup};
 
 use crate::app::{Action, ColibriApp, Mode};
 use crate::editor::tools::Tool;
@@ -41,6 +41,8 @@ impl ColibriApp {
         let viewing = viewer && has_doc;
         let editing = self.in_edit_mode();
         let crop_active = self.tools.tool == Tool::Crop;
+        // Con un menú abierto, Esc es suyo: no se consume para que el menú se cierre solo.
+        let menu_open = Popup::is_any_open(ctx);
 
         ctx.input_mut(|input| {
             let mut pressed = |modifiers: Modifiers, key: Key| input.consume_key(modifiers, key);
@@ -72,11 +74,14 @@ impl ColibriApp {
             if pressed(Modifiers::NONE, Key::H) && !editing {
                 actions.push(Action::ToggleBars);
             }
-            if pressed(Modifiers::NONE, Key::Escape) {
-                actions.push(Action::CancelEdit);
+            if !menu_open && pressed(Modifiers::NONE, Key::Escape) {
+                actions.push(Action::Escape);
             }
             if !viewing {
                 return;
+            }
+            if pressed(CTRL, Key::E) {
+                actions.push(Action::OpenWith);
             }
             if pressed(Modifiers::NONE, Key::E) {
                 actions.push(Action::ToggleEdit);
@@ -85,10 +90,19 @@ impl ColibriApp {
                 .events
                 .iter()
                 .any(|event| matches!(event, egui::Event::Copy));
-            if input.consume_key(CTRL, Key::C) || copy_event {
+            // Ctrl+Mayús+C también puede llegar como `Event::Copy`: se mira antes que Ctrl+C.
+            if input.consume_key(CTRL_SHIFT, Key::C) || (copy_event && input.modifiers.shift) {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Copy));
+                actions.push(Action::CopyPath);
+            } else if input.consume_key(CTRL, Key::C) || copy_event {
                 actions.push(Action::Copy);
             }
             let mut pressed = |modifiers: Modifiers, key: Key| input.consume_key(modifiers, key);
+            if !editing && pressed(CTRL, Key::R) {
+                actions.push(Action::EditGeo(GeoOp::RotateCw));
+            }
             if editing {
                 if pressed(CTRL_SHIFT, Key::Z) || pressed(CTRL, Key::Y) {
                     actions.push(Action::Redo);

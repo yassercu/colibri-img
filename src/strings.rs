@@ -31,12 +31,15 @@ pub const TIP_DELETE: &str = "Eliminar la anotación seleccionada (Supr)";
 pub const BARS_HIDDEN: &str = "Barra oculta. Pulsa H para mostrarla.";
 pub const NOTHING_TO_SAVE: &str = "No hay cambios que guardar.";
 pub const COPIED: &str = "Imagen copiada al portapapeles.";
+pub const PATH_COPIED: &str = "Ruta del archivo copiada.";
 pub const NOT_A_FILE: &str = "Arrastra un archivo de imagen, no una carpeta.";
 pub const UNSUPPORTED_FILE: &str =
     "Ese archivo no es una imagen compatible (PNG, JPG, WebP, BMP, GIF, TIFF o ICO).";
 pub const CROP_INVALID: &str =
     "La selección de recorte es demasiado pequeña. Amplíala e inténtalo de nuevo.";
 pub const NO_IMAGE_TO_EDIT: &str = "Abre una imagen para poder editarla.";
+pub const STILL_LOADING: &str =
+    "Terminando de cargar la imagen completa: inténtalo de nuevo en un momento.";
 pub const FONT_MISSING: &str =
     "No se encontró la fuente de las anotaciones de texto; el texto no se exportará.";
 

@@ -77,6 +77,36 @@ impl Tool {
         }
     }
 
+    /// Nombre sin atajo, para menús.
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            Self::Select => "Seleccionar",
+            Self::Arrow => "Flecha",
+            Self::Rect => "Rectángulo",
+            Self::Ellipse => "Elipse",
+            Self::Line => "Línea",
+            Self::Pen => "Lápiz",
+            Self::Highlight => "Resaltador",
+            Self::Text => "Texto",
+            Self::Crop => "Recortar",
+        }
+    }
+
+    /// Letra del atajo de la herramienta, para mostrarla en menús.
+    pub fn key_hint(self) -> &'static str {
+        match self {
+            Self::Select => "V",
+            Self::Arrow => "A",
+            Self::Rect => "R",
+            Self::Ellipse => "O",
+            Self::Line => "L",
+            Self::Pen => "P",
+            Self::Highlight => "M",
+            Self::Text => "T",
+            Self::Crop => "C",
+        }
+    }
+
     pub fn key(self) -> Key {
         match self {
             Self::Select => Key::V,
@@ -287,6 +317,15 @@ impl ToolState {
         self.tool = Tool::Select;
         self.selected = None;
         true
+    }
+
+    /// ¿Habría algo que cancelar con Esc? Refleja `cancel` sin modificar nada.
+    pub fn can_cancel(&self) -> bool {
+        self.text_edit.is_some()
+            || self.draft.is_some()
+            || self.drag.is_some()
+            || self.tool != Tool::Select
+            || self.selected.is_some()
     }
 
     /// Escape: cierra lo último que se abrió. Devuelve `true` si había algo que cancelar.
@@ -973,6 +1012,17 @@ mod tests {
         tools.set_tool(Tool::Rect, &mut editor);
         assert!(tools.cancel(&mut editor));
         assert_eq!(tools.tool, Tool::Select);
+    }
+
+    #[test]
+    fn can_cancel_matches_what_cancel_would_do() {
+        let mut editor = editor();
+        let mut tools = ToolState::default();
+        assert!(!tools.can_cancel());
+        tools.set_tool(Tool::Arrow, &mut editor);
+        assert!(tools.can_cancel());
+        assert!(tools.cancel(&mut editor));
+        assert!(!tools.can_cancel());
     }
 
     #[test]

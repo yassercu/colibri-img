@@ -10,25 +10,36 @@ use egui::{Color32, Pos2, Rect, TextureHandle, TextureOptions, ThemePreference, 
 use image::RgbaImage;
 
 use crate::branding;
+use crate::context_menu::{self, ThumbCommand};
 use crate::dialogs::Dialog;
 use crate::editor::Editor;
 use crate::editor::tools::{CanvasEvent, Tool, ToolState};
 use crate::editor::transform::GeoOp;
 use crate::error::{AppError, file_label};
+use crate::escape::{self, EscAction, EscContext};
 use crate::export::{self, ExportFormat, ExportOptions};
+use crate::file_info::FileInfo;
 use crate::folder::{self, FolderState, SUPPORTED_EXTENSIONS};
 use crate::gallery::{Gallery, GalleryAction};
-use crate::loader::{ImageLoader, LoadEvent, LoadedImage};
+use crate::loader::{self, ImageLoader, LoadEvent, LoadedImage, Neighbour, PreviewImage};
+use crate::os_actions;
+use crate::pixels;
 use crate::settings::{self, Settings};
 use crate::shell_dialog::ShellDialogState;
 use crate::strings;
 use crate::tasks::{TaskKind, TaskOutcome, TaskRunner};
+use crate::textures::{self, Placeholder, PreviewView, TexEntry, TextureCache, UploadQueue};
 use crate::theme;
 use crate::toast::Toasts;
+use crate::trace;
 use crate::viewer::{self, KEY_ZOOM_STEP, ViewState};
 
 /// Margen entre la imagen y el borde de la ventana en modo Vista.
 const VIEW_MARGIN: i8 = 6;
+/// Si la imagen completa tarda más que esto, la vista previa muestra el aviso «Cargando…».
+const SLOW_FULL_LOAD: std::time::Duration = std::time::Duration::from_millis(400);
+/// Margen superior de la galería, bajo el título y los botones de ventana.
+const GALLERY_TOP_MARGIN: i8 = 42;
 
 /// Imagen abierta con su estado de edición.
 pub struct Document {
@@ -36,6 +47,8 @@ pub struct Document {
     pub editor: Editor,
     pub texture: Option<TextureHandle>,
     pub texture_revision: u64,
+    /// Lado largo (px) de la textura actual: la vista previa o, tras hacer zoom, la nítida.
+    pub texture_side: u32,
     pub format_label: String,
     pub file_size: u64,
     pub view: ViewState,
@@ -61,6 +74,30 @@ pub enum PendingAction {
 pub enum Mode {
     Viewer,
     Gallery,
+}
+
+impl Action {
+    /// Acciones que necesitan la imagen completa (no sirven sobre la vista previa).
+    fn needs_loaded_document(self) -> bool {
+        matches!(
+            self,
+            Self::ToggleEdit
+                | Self::SetTool(_)
+                | Self::Geo(_)
+                | Self::OpenResize
+                | Self::ApplyCrop
+                | Self::DeleteSelected
+                | Self::Undo
+                | Self::Redo
+                | Self::Copy
+                | Self::Save
+                | Self::SaveAs
+                | Self::ShowProperties
+                | Self::EditWith(_)
+                | Self::EditGeo(_)
+                | Self::EditResize
+        )
+    }
 }
 
 /// Todo lo que el usuario puede pedir desde botones o atajos.
@@ -92,6 +129,22 @@ pub enum Action {
     Copy,
     Save,
     SaveAs,
+    /// Esc: aplica la prioridad de `escape::decide`.
+    Escape,
+    CloseWindow,
+    Minimize,
+    ToggleMaximize,
+    CopyPath,
+    /// Selector «Abrir con…» de Windows.
+    OpenWith,
+    ShowInExplorer,
+    /// Entra en Edición con la herramienta ya elegida.
+    EditWith(Tool),
+    /// Entra en Edición y aplica el giro o volteo (queda pendiente de guardar).
+    EditGeo(GeoOp),
+    /// Entra en Edición y abre el diálogo de redimensionado.
+    EditResize,
+    ShowProperties,
 }
 
 pub enum FileDialogResult {
@@ -122,6 +175,10 @@ pub struct ColibriApp {
     pub(crate) bar_hovered: bool,
     pub(crate) bar_drag: Option<Pos2>,
     pub(crate) fullscreen: bool,
+    pub(crate) maximized: bool,
+    /// El puntero está sobre el título o los botones de ventana flotantes.
+    pub(crate) chrome_hovered: bool,
+    pub(crate) shadow_applied: bool,
     pub(crate) logo: Option<TextureHandle>,
     pub(crate) export: ExportOptions,
     file_dialog: Option<Receiver<FileDialogResult>>,
@@ -131,6 +188,22 @@ pub struct ColibriApp {
     pub(crate) skip_overwrite_prompt: bool,
     pub(crate) last_canvas: Option<Rect>,
     title: String,
+    /// Texturas de vista previa recientes (volver atrás es instantáneo).
+    textures: TextureCache,
+    /// Vista previa mostrada mientras llega la imagen completa de `loading`.
+    preview: Option<PreviewView>,
+    /// Miniatura estirada mostrada hasta que llega la vista previa.
+    placeholder: Option<Placeholder>,
+    /// Vistas previas de vecinas pendientes de subir (una por fotograma).
+    uploads: UploadQueue,
+    /// Textura nítida en construcción: (ruta, revisión del editor).
+    texture_pending: Option<(PathBuf, u64)>,
+    loading_since: Instant,
+    /// Ruta para la que ya se planificó la precarga de vecinas.
+    preload_for: Option<PathBuf>,
+    /// Sentido de la última navegación: la precarga mira más lejos en esa dirección.
+    nav_forward: bool,
+    first_frame_traced: bool,
 }
 
 impl ColibriApp {
@@ -186,6 +259,9 @@ impl ColibriApp {
             bar_hovered: false,
             bar_drag: None,
             fullscreen: false,
+            maximized: false,
+            chrome_hovered: false,
+            shadow_applied: false,
             logo,
             file_dialog: None,
             after_save: None,
@@ -194,7 +270,18 @@ impl ColibriApp {
             skip_overwrite_prompt: false,
             last_canvas: None,
             title: String::new(),
+            textures: TextureCache::default(),
+            preview: None,
+            placeholder: None,
+            uploads: UploadQueue::default(),
+            texture_pending: None,
+            loading_since: Instant::now(),
+            preload_for: None,
+            nav_forward: true,
+            first_frame_traced: false,
         };
+        trace::milestone("aplicación creada");
+        app.refresh_preview_side(ctx);
         if let Some(error) = settings_error {
             app.toasts.error(error.to_string());
         }
@@ -308,6 +395,8 @@ impl ColibriApp {
             PendingAction::OpenPath(path) => self.begin_open(path),
             PendingAction::OpenIndex(index) => {
                 if let Some(path) = self.folder.files.get(index).cloned() {
+                    self.nav_forward =
+                        folder::is_forward(self.folder.index, index, self.folder.len());
                     self.folder.index = index;
                     self.begin_open(path);
                 }
@@ -333,11 +422,73 @@ impl ColibriApp {
             }
         }
         self.loading = Some(path.clone());
-        if let Some(cached) = self.loader.cached(&path) {
-            self.install_document(cached);
-        } else {
-            self.loader.request(&path);
+        self.loading_since = Instant::now();
+        self.preview = None;
+        self.placeholder = None;
+        self.texture_pending = None;
+        self.preload_for = None;
+        trace::mark_open(&path);
+        match (self.loader.cached(&path), self.textures.get(&path)) {
+            // Imagen y textura ya listas: apertura instantánea.
+            (Some(full), texture) => self.install_document(full, texture),
+            // Solo la vista previa: se pinta ya y la completa llega en segundo plano.
+            (None, Some(entry)) => {
+                self.show_preview(path.clone(), entry);
+                self.loader.request(&path, false, true);
+                self.plan_preload(false);
+            }
+            (None, None) => self.loader.request(&path, true, true),
         }
+    }
+
+    fn show_preview(&mut self, path: PathBuf, entry: TexEntry) {
+        self.placeholder = None;
+        self.preview = Some(PreviewView {
+            path,
+            entry,
+            view: ViewState::default(),
+            since: self.loading_since,
+        });
+    }
+
+    /// ¿Se está pintando la vista previa de una imagen que aún no se puede editar?
+    fn showing_preview(&self) -> bool {
+        !self.in_edit_mode()
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| self.loading.as_ref() == Some(&preview.path))
+    }
+
+    fn showing_placeholder(&self) -> bool {
+        !self.in_edit_mode()
+            && !self.showing_preview()
+            && self
+                .placeholder
+                .as_ref()
+                .is_some_and(|holder| self.loading.as_ref() == Some(&holder.path))
+    }
+
+    /// Calcula el lado de la vista previa según el tamaño de la ventana y avisa al cargador.
+    fn refresh_preview_side(&self, ctx: &egui::Context) {
+        let (screen, ppp, max_side) = ctx.input(|i| {
+            (
+                i.content_rect().size(),
+                i.pixels_per_point,
+                i.max_texture_side as u32,
+            )
+        });
+        let (width, height) = if screen.x > 1.0 && screen.y > 1.0 {
+            (screen.x * ppp, screen.y * ppp)
+        } else {
+            (1180.0 * ppp, 760.0 * ppp)
+        };
+        self.loader
+            .set_preview_side(pixels::preview_side((width, height), max_side));
+    }
+
+    fn texture_limit(ctx: &egui::Context) -> u32 {
+        ctx.input(|i| i.max_texture_side as u32).max(512)
     }
 
     fn start_folder_scan(&mut self, path: &Path) {
@@ -355,39 +506,68 @@ impl ColibriApp {
         });
     }
 
-    fn install_document(&mut self, loaded: Arc<LoadedImage>) {
+    /// Instala la imagen completa como documento editable, reutilizando la textura de la vista
+    /// previa (y su zoom) si existe.
+    fn install_document(&mut self, loaded: Arc<LoadedImage>, texture: Option<TexEntry>) {
         self.loading = None;
+        self.placeholder = None;
+        let view = match self.preview.take() {
+            Some(preview) if preview.path == loaded.path => preview.view,
+            _ => ViewState::default(),
+        };
+        // Una textura de otra versión del archivo (cambió en disco) no sirve.
+        let texture = texture.filter(|entry| entry.source_size == loaded.image.dimensions());
         let editor = Editor::new(Arc::clone(&loaded.image), loaded.has_alpha);
         self.tools.reset_for_document(&editor);
         self.export.format = ExportFormat::from_path(&loaded.path).unwrap_or(ExportFormat::Png);
         self.doc = Some(Document {
             path: loaded.path.clone(),
             editor,
-            texture: None,
-            texture_revision: u64::MAX,
+            texture_side: texture.as_ref().map_or(0, TexEntry::long_side),
+            texture: texture.map(|entry| entry.handle),
+            texture_revision: 0,
             format_label: loaded.format_label.clone(),
             file_size: loaded.file_size,
-            view: ViewState::default(),
+            view,
         });
-        self.update_preload();
+        self.plan_preload(false);
     }
 
-    fn update_preload(&mut self) {
-        let Some(doc) = &self.doc else {
+    /// Rutas que se necesitan ahora: la actual (abierta o en carga) y sus vecinas.
+    fn neighbour_paths(&self, current: &Path) -> Vec<PathBuf> {
+        folder::preload_order(self.folder.index, self.folder.len(), self.nav_forward)
+            .into_iter()
+            .filter_map(|index| self.folder.files.get(index).cloned())
+            .filter(|path| path != current)
+            .collect()
+    }
+
+    /// Planifica la precarga de las vecinas (vista previa primero). Con `force` se repite aunque
+    /// ya se hubiera planificado para esta imagen (por ejemplo, cuando cambia la carpeta).
+    fn plan_preload(&mut self, force: bool) {
+        let current = self
+            .loading
+            .clone()
+            .or_else(|| self.doc.as_ref().map(|doc| doc.path.clone()));
+        let Some(current) = current else {
             return;
         };
-        let neighbours: Vec<PathBuf> = [self.folder.next_index(), self.folder.prev_index()]
-            .into_iter()
-            .flatten()
-            .filter_map(|index| self.folder.files.get(index).cloned())
-            .filter(|path| *path != doc.path)
-            .collect();
-        let mut keep: Vec<&Path> = neighbours.iter().map(PathBuf::as_path).collect();
-        keep.push(doc.path.as_path());
-        self.loader.retain_only(&keep);
-        for path in &neighbours {
-            self.loader.preload(path);
+        if !force && self.preload_for.as_ref() == Some(&current) {
+            return;
         }
+        self.preload_for = Some(current.clone());
+        let neighbours: Vec<Neighbour> = self
+            .neighbour_paths(&current)
+            .into_iter()
+            .map(|path| Neighbour {
+                want_preview: !self.textures.contains(&path),
+                path,
+            })
+            .collect();
+        let mut keep: Vec<PathBuf> = neighbours.iter().map(|n| n.path.clone()).collect();
+        keep.push(current.clone());
+        self.uploads.retain_wanted(&keep);
+        self.loader.set_preload(&current, &neighbours);
     }
 
     fn navigate_to(&mut self, ctx: &egui::Context, index: Option<usize>) {
@@ -403,20 +583,26 @@ impl ColibriApp {
     fn poll_background(&mut self, ctx: &egui::Context) {
         for event in self.loader.poll() {
             match event {
+                LoadEvent::Placeholder { path, thumb } => self.on_placeholder(ctx, path, &thumb),
+                LoadEvent::Preview(preview) => self.on_preview(ctx, *preview),
                 LoadEvent::Loaded(loaded) => {
                     if self.loading.as_ref() == Some(&loaded.path) {
-                        self.install_document(loaded);
+                        let texture = self.textures.get(&loaded.path);
+                        self.install_document(loaded, texture);
                     }
                 }
                 LoadEvent::Failed { path, error } => {
                     if self.loading.as_ref() == Some(&path) {
                         self.loading = None;
+                        self.preview = None;
+                        self.placeholder = None;
                         self.sync_folder_index_with_document();
                         self.toasts.error(error.to_string());
                     }
                 }
             }
         }
+        self.drain_uploads(ctx);
         for outcome in self.tasks.poll() {
             self.handle_task(ctx, outcome);
         }
@@ -434,6 +620,74 @@ impl ColibriApp {
                 FileDialogResult::SaveAs(Some(path)) => self.save_as_chosen(ctx, path),
                 FileDialogResult::Open(None) | FileDialogResult::SaveAs(None) => {}
             }
+        }
+    }
+
+    /// Marcador: miniatura de la caché de disco mientras llega la vista previa.
+    fn on_placeholder(&mut self, ctx: &egui::Context, path: PathBuf, thumb: &RgbaImage) {
+        if self.loading.as_ref() != Some(&path) || self.preview.is_some() {
+            return;
+        }
+        let size = [thumb.width() as usize, thumb.height() as usize];
+        let color = egui::ColorImage::from_rgba_unmultiplied(size, thumb.as_raw());
+        self.placeholder = Some(Placeholder {
+            path,
+            texture: ctx.load_texture("placeholder", color, TextureOptions::LINEAR),
+            size: thumb.dimensions(),
+        });
+    }
+
+    /// Llega una vista previa: se sube ya si es la que se espera; las de vecinas, de una en una.
+    fn on_preview(&mut self, ctx: &egui::Context, preview: PreviewImage) {
+        let is_current = self.loading.as_ref() == Some(&preview.path);
+        let adopt = self.doc.as_ref().is_some_and(|doc| {
+            doc.path == preview.path
+                && doc.texture.is_none()
+                && doc.editor.image_revision() == 0
+                && doc.editor.size() == preview.source_size
+        });
+        if !is_current && !adopt {
+            self.uploads.push(preview);
+            return;
+        }
+        let entry = self.upload_preview(ctx, preview);
+        let path = entry.0;
+        let entry = entry.1;
+        self.textures.insert(path.clone(), entry.clone());
+        if is_current {
+            self.show_preview(path, entry);
+            self.plan_preload(false);
+        } else if let Some(doc) = &mut self.doc {
+            doc.texture_side = entry.long_side();
+            doc.texture = Some(entry.handle);
+            doc.texture_revision = 0;
+        }
+    }
+
+    fn upload_preview(&self, ctx: &egui::Context, preview: PreviewImage) -> (PathBuf, TexEntry) {
+        let mut watch = trace::Stopwatch::start();
+        let uploaded = textures::upload(ctx, preview);
+        trace::log(
+            "texture-ui",
+            &uploaded.0,
+            &format!(
+                "load_texture {:.2} ms ({}x{})",
+                trace::ms(watch.lap()),
+                uploaded.1.size[0],
+                uploaded.1.size[1]
+            ),
+        );
+        uploaded
+    }
+
+    /// Sube como mucho una vista previa de vecina por fotograma.
+    fn drain_uploads(&mut self, ctx: &egui::Context) {
+        if let Some(preview) = self.uploads.pop() {
+            let (path, entry) = self.upload_preview(ctx, preview);
+            self.textures.insert(path, entry);
+        }
+        if !self.uploads.is_empty() {
+            ctx.request_repaint();
         }
     }
 
@@ -455,7 +709,20 @@ impl ColibriApp {
                 format,
             } => self.on_saved(ctx, path, version, bytes, format),
             TaskOutcome::Copied => self.toasts.success(strings::COPIED),
+            TaskOutcome::Converted(Some((path, bytes))) => {
+                self.loader.invalidate(&path);
+                self.textures.remove(&path);
+                self.gallery.invalidate(&path);
+                self.toasts
+                    .success(strings::saved(&file_label(&path), bytes));
+            }
+            TaskOutcome::Converted(None) => {}
             TaskOutcome::Resized(image) => self.on_resized(image),
+            TaskOutcome::Texture {
+                path,
+                revision,
+                color,
+            } => self.on_texture_ready(ctx, path, revision, color),
             TaskOutcome::FolderScanned { for_path, files } => {
                 let current = self
                     .loading
@@ -464,7 +731,7 @@ impl ColibriApp {
                 if current.as_ref() == Some(&for_path) {
                     self.folder = FolderState::new(files, &for_path);
                     self.gallery.clear();
-                    self.update_preload();
+                    self.plan_preload(true);
                 }
             }
             TaskOutcome::Failed { kind, error } => {
@@ -474,7 +741,8 @@ impl ColibriApp {
                         self.after_save = None;
                     }
                     TaskKind::Resize => self.dialog = Dialog::None,
-                    TaskKind::ScanFolder | TaskKind::Copy => {}
+                    TaskKind::Texture => self.texture_pending = None,
+                    TaskKind::ScanFolder | TaskKind::Copy | TaskKind::Convert => {}
                 }
                 self.toasts.error(error.to_string());
             }
@@ -491,6 +759,7 @@ impl ColibriApp {
     ) {
         self.saving = false;
         self.loader.invalidate(&path);
+        self.textures.remove(&path);
         self.gallery.invalidate(&path);
         let mut rescan = false;
         if let Some(doc) = &mut self.doc {
@@ -585,33 +854,13 @@ impl ColibriApp {
         }
         let current_format = self.export.format;
         let suggested = export::with_format_extension(&doc.path, current_format);
-        let directory = suggested.parent().map(Path::to_path_buf);
-        let file_name = suggested
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
         let (tx, rx) = mpsc::channel();
         self.file_dialog = Some(rx);
         let ctx = ctx.clone();
         let spawned = thread::Builder::new()
             .name("colibri-save-dialog".to_owned())
             .spawn(move || {
-                let mut dialog = rfd::FileDialog::new().set_title("Guardar imagen como");
-                if let Some(directory) = directory {
-                    dialog = dialog.set_directory(directory);
-                }
-                if let Some(file_name) = file_name {
-                    dialog = dialog.set_file_name(file_name);
-                }
-                // El formato actual va primero para que sea el filtro por defecto.
-                let mut formats = vec![current_format];
-                formats.extend(
-                    ExportFormat::ALL
-                        .into_iter()
-                        .filter(|format| *format != current_format),
-                );
-                for format in formats {
-                    dialog = dialog.add_filter(format.label(), format.extensions());
-                }
+                let dialog = save_dialog(&suggested, current_format);
                 // Si la ventana ya se cerró, nadie recibirá el resultado.
                 let _ = tx.send(FileDialogResult::SaveAs(dialog.save_file()));
                 ctx.request_repaint();
@@ -680,16 +929,150 @@ impl ColibriApp {
         let annotations = doc.editor.annotations.clone();
         self.tasks.spawn(TaskKind::Copy, move || {
             let flattened = crate::editor::raster::flatten(&image, &annotations);
-            let data = arboard::ImageData {
-                width: flattened.width() as usize,
-                height: flattened.height() as usize,
-                bytes: std::borrow::Cow::Owned(flattened.into_raw()),
-            };
-            arboard::Clipboard::new()
-                .and_then(|mut clipboard| clipboard.set_image(data))
-                .map_err(|error| AppError::Clipboard(error.to_string()))?;
-            Ok(TaskOutcome::Copied)
+            set_clipboard_image(flattened)
         });
+    }
+
+    /// Copia al portapapeles una imagen del disco sin abrirla (menú de la galería).
+    fn copy_file_to_clipboard(&mut self, path: PathBuf) {
+        self.tasks.spawn(TaskKind::Copy, move || {
+            let loaded = loader::decode_file(&path)?;
+            set_clipboard_image(loaded.image.as_ref().clone())
+        });
+    }
+
+    /// Copia la ruta del archivo como texto.
+    fn copy_path(&mut self, ctx: &egui::Context, path: &Path) {
+        ctx.copy_text(path.display().to_string());
+        self.toasts.success(strings::PATH_COPIED);
+    }
+
+    /// Resultado de una acción del sistema: los errores se muestran como aviso.
+    fn report(&mut self, result: Result<(), AppError>) {
+        if let Err(error) = result {
+            self.toasts.error(error.to_string());
+        }
+    }
+
+    /// Ruta del documento abierto, o aviso si no hay imagen.
+    fn current_path(&mut self) -> Option<PathBuf> {
+        let path = if self.showing_preview() {
+            self.preview.as_ref().map(|preview| preview.path.clone())
+        } else {
+            self.doc.as_ref().map(|doc| doc.path.clone())
+        };
+        if path.is_none() {
+            self.toasts.info(strings::NO_IMAGE_TO_EDIT);
+        }
+        path
+    }
+
+    /// «Guardar como / Convertir» para una imagen del disco que no está abierta.
+    fn request_convert(&mut self, source: PathBuf) {
+        let format = ExportFormat::from_path(&source).unwrap_or(ExportFormat::Png);
+        let quality = self.export.jpeg_quality;
+        self.tasks.spawn(TaskKind::Convert, move || {
+            let suggested = export::with_format_extension(&source, format);
+            let Some(picked) = save_dialog(&suggested, format).save_file() else {
+                return Ok(TaskOutcome::Converted(None));
+            };
+            let target = if ExportFormat::from_path(&picked).is_some() {
+                picked
+            } else {
+                export::with_format_extension(&picked, format)
+            };
+            let options = ExportOptions {
+                format: ExportFormat::from_path(&target).unwrap_or(format),
+                jpeg_quality: quality,
+            };
+            let loaded = loader::decode_file(&source)?;
+            let bytes = export::save_image(&loaded.image, &target, &options)?;
+            Ok(TaskOutcome::Converted(Some((target, bytes))))
+        });
+    }
+
+    /// Entra en Edición (si hace falta) para aplicar una acción del menú contextual.
+    fn enter_edit_for_menu(&mut self) -> bool {
+        if self.mode != Mode::Viewer || self.doc.is_none() {
+            return false;
+        }
+        if !self.editing {
+            self.editing = true;
+            self.last_activity = Instant::now();
+        }
+        true
+    }
+
+    fn edit_with_tool(&mut self, tool: Tool) {
+        if self.enter_edit_for_menu()
+            && let Some(doc) = &mut self.doc
+        {
+            self.tools.set_tool(tool, &mut doc.editor);
+        }
+    }
+
+    /// Órdenes del menú contextual de una miniatura de la galería.
+    fn gallery_command(&mut self, ctx: &egui::Context, index: usize, command: ThumbCommand) {
+        let Some(path) = self.folder.files.get(index).cloned() else {
+            return;
+        };
+        match command {
+            ThumbCommand::Open => {
+                self.mode = Mode::Viewer;
+                let is_current = index == self.folder.index && self.doc.is_some();
+                if !is_current {
+                    self.guard_open_index(ctx, index);
+                }
+            }
+            ThumbCommand::Copy => self.copy_file_to_clipboard(path),
+            ThumbCommand::CopyPath => self.copy_path(ctx, &path),
+            ThumbCommand::OpenWith => self.report(os_actions::open_with_dialog(&path)),
+            ThumbCommand::ShowInExplorer => self.report(os_actions::show_in_explorer(&path)),
+            ThumbCommand::SaveAs => self.request_convert(path),
+            ThumbCommand::Properties => {
+                self.dialog = Dialog::Properties(Box::new(FileInfo::from_path(&path)));
+            }
+        }
+    }
+
+    fn show_properties(&mut self) {
+        if let Some(doc) = &self.doc {
+            let info = FileInfo::for_document(
+                &doc.path,
+                doc.editor.size(),
+                doc.file_size,
+                &doc.format_label,
+            );
+            self.dialog = Dialog::Properties(Box::new(info));
+        } else {
+            self.toasts.info(strings::NO_IMAGE_TO_EDIT);
+        }
+    }
+
+    /// Esc: ver `escape::decide` para el orden de prioridad.
+    fn handle_escape(&mut self, ctx: &egui::Context) {
+        let state = EscContext {
+            overlay_open: !self.dialog.is_none() || egui::Popup::is_any_open(ctx),
+            editing: self.in_edit_mode(),
+            tool_pending: self.tools.can_cancel(),
+            gallery: self.mode == Mode::Gallery,
+            fullscreen: self.fullscreen,
+        };
+        match escape::decide(state) {
+            EscAction::Nothing => {}
+            EscAction::CancelTool => {
+                if let Some(doc) = &mut self.doc {
+                    self.tools.cancel(&mut doc.editor);
+                }
+            }
+            EscAction::ExitEdit => self.guard(ctx, PendingAction::ExitEdit),
+            EscAction::BackToViewer => self.mode = Mode::Viewer,
+            EscAction::ExitFullscreen => {
+                self.fullscreen = false;
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            }
+            EscAction::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
+        }
     }
 
     pub(crate) fn start_resize(&mut self, width: u32, height: u32) {
@@ -710,6 +1093,10 @@ impl ColibriApp {
     // ------------------------------------------------------------------
 
     pub(crate) fn apply_action(&mut self, ctx: &egui::Context, action: Action) {
+        if self.showing_preview() && action.needs_loaded_document() {
+            self.toasts.info(strings::STILL_LOADING);
+            return;
+        }
         match action {
             Action::OpenDialog => self.request_open_dialog(ctx),
             Action::Previous => self.navigate_to(ctx, self.folder.prev_index()),
@@ -723,8 +1110,8 @@ impl ColibriApp {
             }
             Action::ToggleEdit => self.toggle_edit(ctx),
             Action::FitWindow => {
-                if let Some(doc) = &mut self.doc {
-                    doc.view.fit_to_window();
+                if let Some((view, _)) = self.active_view() {
+                    view.fit_to_window();
                 }
             }
             Action::ActualSize => self.zoom_to(1.0),
@@ -769,7 +1156,40 @@ impl ColibriApp {
                 }
             }
             Action::ApplyCrop => self.apply_crop(),
-            Action::CancelEdit => self.cancel_edit(ctx),
+            Action::CancelEdit | Action::Escape => self.handle_escape(ctx),
+            Action::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Action::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+            Action::ToggleMaximize => {
+                self.maximized = !self.maximized;
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(self.maximized));
+            }
+            Action::CopyPath => {
+                if let Some(path) = self.current_path() {
+                    self.copy_path(ctx, &path);
+                }
+            }
+            Action::OpenWith => {
+                if let Some(path) = self.current_path() {
+                    self.report(os_actions::open_with_dialog(&path));
+                }
+            }
+            Action::ShowInExplorer => {
+                if let Some(path) = self.current_path() {
+                    self.report(os_actions::show_in_explorer(&path));
+                }
+            }
+            Action::EditWith(tool) => self.edit_with_tool(tool),
+            Action::EditGeo(op) => {
+                if self.enter_edit_for_menu() {
+                    self.apply_geo(op);
+                }
+            }
+            Action::EditResize => {
+                if self.enter_edit_for_menu() {
+                    self.apply_action(ctx, Action::OpenResize);
+                }
+            }
+            Action::ShowProperties => self.show_properties(),
             Action::DeleteSelected => {
                 if let Some(doc) = &mut self.doc {
                     self.tools.delete_selected(&mut doc.editor);
@@ -793,34 +1213,43 @@ impl ColibriApp {
         }
     }
 
+    /// Zoom y tamaño de la imagen visible: la vista previa mientras llega la completa.
+    fn active_view(&mut self) -> Option<(&mut ViewState, (u32, u32))> {
+        if self.showing_preview() {
+            return self
+                .preview
+                .as_mut()
+                .map(|preview| (&mut preview.view, preview.entry.source_size));
+        }
+        self.doc.as_mut().map(|doc| {
+            let size = doc.editor.size();
+            (&mut doc.view, size)
+        })
+    }
+
     fn zoom_by(&mut self, factor: f32) {
-        let fallback = self.last_canvas;
-        if let (Some(doc), Some(canvas)) = (&mut self.doc, fallback) {
-            let (w, h) = doc.editor.size();
+        let canvas = self.last_canvas;
+        if let (Some((view, (w, h))), Some(canvas)) = (self.active_view(), canvas) {
             let size = egui::vec2(w as f32, h as f32);
-            doc.view.zoom_about(canvas, size, canvas.center(), factor);
+            view.zoom_about(canvas, size, canvas.center(), factor);
         }
     }
 
     fn zoom_to(&mut self, scale: f32) {
-        let fallback = self.last_canvas;
-        if let (Some(doc), Some(canvas)) = (&mut self.doc, fallback) {
-            let (w, h) = doc.editor.size();
+        let canvas = self.last_canvas;
+        if let (Some((view, (w, h))), Some(canvas)) = (self.active_view(), canvas) {
             let size = egui::vec2(w as f32, h as f32);
-            doc.view
-                .set_scale_about(canvas, size, canvas.center(), scale);
+            view.set_scale_about(canvas, size, canvas.center(), scale);
         }
     }
 
     fn toggle_zoom_at(&mut self, anchor: Pos2) {
         let canvas = self.last_canvas;
-        if let (Some(doc), Some(canvas)) = (&mut self.doc, canvas) {
-            if doc.view.fit {
-                let (w, h) = doc.editor.size();
-                doc.view
-                    .set_scale_about(canvas, egui::vec2(w as f32, h as f32), anchor, 1.0);
+        if let (Some((view, (w, h))), Some(canvas)) = (self.active_view(), canvas) {
+            if view.fit {
+                view.set_scale_about(canvas, egui::vec2(w as f32, h as f32), anchor, 1.0);
             } else {
-                doc.view.fit_to_window();
+                view.fit_to_window();
             }
         }
     }
@@ -841,21 +1270,6 @@ impl ColibriApp {
             } else {
                 self.toasts.error(strings::CROP_INVALID);
             }
-        }
-    }
-
-    fn cancel_edit(&mut self, ctx: &egui::Context) {
-        if let Some(doc) = &mut self.doc
-            && self.tools.cancel(&mut doc.editor)
-        {
-            return;
-        }
-        if self.mode == Mode::Gallery && self.doc.is_some() {
-            self.mode = Mode::Viewer;
-        } else if self.in_edit_mode() {
-            self.guard(ctx, PendingAction::ExitEdit);
-        } else if self.fullscreen {
-            self.fullscreen = false;
         }
     }
 
@@ -926,36 +1340,156 @@ impl ColibriApp {
         }
     }
 
-    /// Crea o refresca la textura de la imagen actual.
-    fn ensure_texture(doc: &mut Document, ctx: &egui::Context) {
-        if doc.texture.is_some() && doc.texture_revision == doc.editor.image_revision() {
+    /// Crea o refresca la textura del documento. Sin textura o tras una edición se construye con
+    /// el remuestreador SIMD a tamaño de vista previa; con zoom alto se pide una más nítida a un
+    /// hilo de trabajo (la interfaz solo sube los píxeles ya preparados).
+    fn ensure_texture(&mut self, ctx: &egui::Context) {
+        let max_side = Self::texture_limit(ctx);
+        let canvas = self.last_canvas.map(|rect| rect.size());
+        let ppp = ctx.pixels_per_point();
+        let preview_side = self.loader.preview_side().min(max_side);
+        let Some(doc) = &mut self.doc else {
+            return;
+        };
+        let revision = doc.editor.image_revision();
+        let (width, height) = doc.editor.size();
+        let long = width.max(height);
+        if doc.texture.is_none() || doc.texture_revision != revision {
+            let mut watch = trace::Stopwatch::start();
+            let color = pixels::color_image_from_rgba(
+                doc.editor.image(),
+                preview_side,
+                doc.editor.has_alpha(),
+            );
+            let build = watch.lap();
+            let size = color.resolution();
+            let handle = ctx.load_texture("document", color, TextureOptions::LINEAR);
+            trace::log(
+                "texture-sync",
+                &doc.path,
+                &format!(
+                    "construir {:.1} ms + load_texture {:.1} ms ({}x{})",
+                    trace::ms(build),
+                    trace::ms(watch.lap()),
+                    size[0],
+                    size[1]
+                ),
+            );
+            doc.texture_side = size[0].max(size[1]) as u32;
+            doc.texture_revision = revision;
+            if revision == 0 {
+                let entry = TexEntry {
+                    handle: handle.clone(),
+                    size,
+                    source_size: (width, height),
+                    has_alpha: doc.editor.has_alpha(),
+                };
+                self.textures.insert(doc.path.clone(), entry);
+            }
+            doc.texture = Some(handle);
+            self.texture_pending = None;
+        }
+        let Some(canvas) = canvas else {
+            return;
+        };
+        let scale = doc
+            .view
+            .scale(canvas, egui::vec2(width as f32, height as f32));
+        let displayed = long as f32 * scale * ppp;
+        // Al volver a «ajustar», la vista previa (ya en caché) se ve mejor que una textura enorme
+        // reducida por la GPU sin mipmaps, y libera la memoria de la nítida.
+        if revision == 0
+            && doc.texture_side > preview_side
+            && displayed <= preview_side as f32
+            && let Some(entry) = self.textures.get(&doc.path)
+            && entry.long_side() < doc.texture_side
+        {
+            doc.texture_side = entry.long_side();
+            doc.texture = Some(entry.handle);
             return;
         }
-        let max_side = ctx.input(|i| i.max_texture_side).max(512);
-        let color = display_image(doc.editor.image(), max_side);
-        doc.texture = Some(ctx.load_texture("document", color, TextureOptions::LINEAR));
-        doc.texture_revision = doc.editor.image_revision();
+        let ceiling = pixels::sharp_texture_side(long, max_side);
+        let pending = self
+            .texture_pending
+            .as_ref()
+            .is_some_and(|(path, rev)| *path == doc.path && *rev == revision);
+        if !pending && pixels::needs_sharper_texture(doc.texture_side, displayed, ceiling) {
+            let image = Arc::clone(doc.editor.image());
+            let has_alpha = doc.editor.has_alpha();
+            let path = doc.path.clone();
+            self.texture_pending = Some((path.clone(), revision));
+            self.tasks.spawn(TaskKind::Texture, move || {
+                let color = pixels::color_image_from_rgba(&image, ceiling, has_alpha);
+                Ok(TaskOutcome::Texture {
+                    path,
+                    revision,
+                    color,
+                })
+            });
+        }
+    }
+
+    /// Llega la textura nítida construida en segundo plano: se sube si sigue siendo válida.
+    fn on_texture_ready(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        revision: u64,
+        color: egui::ColorImage,
+    ) {
+        if self.texture_pending.as_ref() == Some(&(path.clone(), revision)) {
+            self.texture_pending = None;
+        }
+        let Some(doc) = &mut self.doc else {
+            return;
+        };
+        let side = color.resolution()[0].max(color.resolution()[1]) as u32;
+        if doc.path != path || doc.editor.image_revision() != revision || side <= doc.texture_side {
+            return;
+        }
+        let mut watch = trace::Stopwatch::start();
+        let size = color.resolution();
+        doc.texture = Some(ctx.load_texture("document-sharp", color, TextureOptions::LINEAR));
+        doc.texture_side = side;
+        trace::log(
+            "texture-sharp",
+            &path,
+            &format!(
+                "load_texture {:.1} ms ({}x{})",
+                trace::ms(watch.lap()),
+                size[0],
+                size[1]
+            ),
+        );
     }
 
     fn show_central(&mut self, ui: &mut egui::Ui) {
         let dark = self.dark();
         let ctx = ui.ctx().clone();
-        let has_canvas = self.mode == Mode::Viewer && self.doc.is_some();
+        let has_content =
+            self.doc.is_some() || self.showing_preview() || self.showing_placeholder();
+        let has_canvas = self.mode == Mode::Viewer && has_content;
         let fill = if has_canvas {
             theme::canvas_background(dark)
         } else {
             ctx.global_style().visuals.panel_fill
         };
         let margin = match (self.mode, has_canvas, self.in_edit_mode()) {
-            (Mode::Gallery, _, _) => egui::Margin::same(12),
+            // Arriba queda sitio para el título y los botones de ventana flotantes.
+            (Mode::Gallery, _, _) => egui::Margin {
+                left: 12,
+                right: 12,
+                top: GALLERY_TOP_MARGIN,
+                bottom: 12,
+            },
             (_, true, false) => egui::Margin::same(VIEW_MARGIN),
             _ => egui::Margin::ZERO,
         };
         let mut actions = Vec::new();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(fill).inner_margin(margin))
-            .show(ui, |ui| match (self.mode, self.doc.is_some()) {
-                (Mode::Gallery, _) => self.show_gallery(ui, &mut actions),
+            .show(ui, |ui| match (self.mode, has_content) {
+                (Mode::Gallery, _) => self.show_gallery(ui),
                 (Mode::Viewer, true) => self.show_viewer(ui, &mut actions),
                 (Mode::Viewer, false) => self.show_empty_state(ui, &mut actions),
             });
@@ -964,21 +1498,21 @@ impl ColibriApp {
         }
     }
 
-    fn show_gallery(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    fn show_gallery(&mut self, ui: &mut egui::Ui) {
         let dark = self.dark();
         let current = self.folder.index;
         let result = self.gallery.ui(ui, &self.folder.files, current, dark);
-        if let GalleryAction::Open(index) = result {
-            self.mode = Mode::Viewer;
-            if index != current || self.doc.is_none() {
-                self.guard_open_index(ui.ctx(), index);
+        match result {
+            GalleryAction::Open(index) => {
+                self.mode = Mode::Viewer;
+                if index != current || self.doc.is_none() {
+                    self.guard_open_index(ui.ctx(), index);
+                }
             }
-        }
-        if !ui.egui_wants_keyboard_input()
-            && self.dialog.is_none()
-            && ui.input(|i| i.key_pressed(egui::Key::Escape))
-        {
-            actions.push(Action::CancelEdit);
+            GalleryAction::Context { index, command } => {
+                self.gallery_command(ui.ctx(), index, command);
+            }
+            GalleryAction::None => {}
         }
     }
 
@@ -986,15 +1520,64 @@ impl ColibriApp {
         self.guard(ctx, PendingAction::OpenIndex(index));
     }
 
-    fn show_viewer(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    /// Pinta la vista previa mientras llega la imagen completa (se puede ver, hacer zoom y navegar).
+    fn show_preview_canvas(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let dark = self.dark();
+        let fullscreen = self.fullscreen;
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        let texture = preview.entry.handle.clone();
+        let frame = viewer::show_canvas(
+            ui,
+            &mut preview.view,
+            &texture,
+            preview.entry.source_size,
+            preview.entry.has_alpha,
+            dark,
+        );
+        let zoom_anchor = view_interaction(ui, &frame, &mut preview.view, fullscreen, actions);
+        trace::first_paint(&preview.path, "vista previa");
+        // Un aviso solo si la completa tarda: de lo contrario parpadearía al navegar.
+        let slow = preview.since.elapsed() > SLOW_FULL_LOAD;
+        self.last_canvas = Some(frame.canvas_rect);
+        if let Some(anchor) = zoom_anchor {
+            self.toggle_zoom_at(anchor);
+        }
+        if slow {
+            paint_loading_badge(ui, frame.canvas_rect);
+        }
+        ui.ctx().request_repaint_after(SLOW_FULL_LOAD);
+    }
+
+    /// Miniatura estirada mientras llega la vista previa (el resto de la interfaz sigue viva).
+    fn show_placeholder_canvas(&mut self, ui: &mut egui::Ui) {
+        let dark = self.dark();
+        let Some(holder) = &self.placeholder else {
+            return;
+        };
+        let mut view = ViewState::default();
+        let frame = viewer::show_canvas(ui, &mut view, &holder.texture, holder.size, false, dark);
+        self.last_canvas = Some(frame.canvas_rect);
+        paint_loading_badge(ui, frame.canvas_rect);
+    }
+
+    fn show_viewer(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if self.showing_preview() {
+            return self.show_preview_canvas(ui, actions);
+        }
+        if self.showing_placeholder() {
+            return self.show_placeholder_canvas(ui);
+        }
+        let dark = self.dark();
+        self.ensure_texture(ui.ctx());
         let Some(doc) = &mut self.doc else {
             return;
         };
-        Self::ensure_texture(doc, ui.ctx());
         let Some(texture) = doc.texture.clone() else {
             return;
         };
+        trace::first_paint(&doc.path, "imagen completa");
         let size = doc.editor.size();
         let has_alpha = doc.editor.has_alpha();
         let frame = viewer::show_canvas(ui, &mut doc.view, &texture, size, has_alpha, dark);
@@ -1020,7 +1603,7 @@ impl ColibriApp {
                 egui::Stroke::new(1.0, theme::view_border(dark)),
                 egui::StrokeKind::Inside,
             );
-            view_interaction(ui, &frame, &mut doc.view)
+            view_interaction(ui, &frame, &mut doc.view, self.fullscreen, actions)
         };
         if let Some(anchor) = zoom_anchor {
             self.toggle_zoom_at(anchor);
@@ -1028,7 +1611,6 @@ impl ColibriApp {
         if self.loading.is_some() {
             paint_loading_badge(ui, frame.canvas_rect);
         }
-        let _ = actions;
     }
 
     fn show_empty_state(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -1094,8 +1676,24 @@ impl ColibriApp {
 }
 
 impl eframe::App for ColibriApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.first_frame_traced {
+            self.first_frame_traced = true;
+            trace::milestone("primer fotograma (ui)");
+        }
+        if trace::enabled()
+            && let Some(cpu) = frame.info().cpu_usage
+            && cpu > 0.025
+        {
+            // Incluye la subida a la GPU del fotograma anterior: delata tirones de la interfaz.
+            trace::log(
+                "slow-frame",
+                Path::new("-"),
+                &format!("el fotograma anterior tardó {:.1} ms de CPU", cpu * 1000.0),
+            );
+        }
+        self.refresh_preview_side(&ctx);
         self.poll_background(&ctx);
         self.handle_close_request(&ctx);
         self.handle_dropped_files(&ctx);
@@ -1103,6 +1701,9 @@ impl eframe::App for ColibriApp {
         for action in self.collect_shortcuts(&ctx) {
             self.apply_action(&ctx, action);
         }
+
+        self.sync_window_state(&ctx);
+        self.apply_native_shadow(frame);
 
         let mut actions = Vec::new();
         let edit_mode = self.in_edit_mode();
@@ -1112,7 +1713,10 @@ impl eframe::App for ColibriApp {
             self.show_edit_side_panel(ui, &mut actions);
         }
         self.show_central(ui);
-        if !edit_mode {
+        if edit_mode {
+            self.chrome_hovered = false;
+        } else {
+            self.show_window_chrome(&ctx, &mut actions);
             self.show_floating_bar(&ctx, &mut actions);
             self.show_info_chip(&ctx);
         }
@@ -1122,6 +1726,7 @@ impl eframe::App for ColibriApp {
 
         self.show_dialog(&ctx);
         self.show_drop_overlay(&ctx);
+        self.show_resize_borders(&ctx);
         let bottom = self.toast_bottom_offset(edit_mode);
         self.toasts.show(&ctx, bottom, self.dark());
         self.update_title(&ctx);
@@ -1129,29 +1734,57 @@ impl eframe::App for ColibriApp {
     }
 }
 
-/// Imagen lista para subir a la GPU, reducida si supera el límite de textura.
-fn display_image(image: &RgbaImage, max_side: usize) -> egui::ColorImage {
-    let (width, height) = image.dimensions();
-    let longest = width.max(height) as usize;
-    if longest <= max_side {
-        return egui::ColorImage::from_rgba_unmultiplied(
-            [width as usize, height as usize],
-            image.as_raw(),
-        );
+/// Selector de «Guardar como» con carpeta y nombre sugeridos; el formato actual va primero.
+fn save_dialog(suggested: &Path, current: ExportFormat) -> rfd::FileDialog {
+    let mut dialog = rfd::FileDialog::new().set_title("Guardar imagen como");
+    if let Some(directory) = suggested.parent() {
+        dialog = dialog.set_directory(directory);
     }
-    let (new_w, new_h) = crate::loader::scaled_dimension(width, height, max_side as u32);
-    let reduced =
-        image::imageops::resize(image, new_w, new_h, image::imageops::FilterType::Triangle);
-    egui::ColorImage::from_rgba_unmultiplied([new_w as usize, new_h as usize], reduced.as_raw())
+    if let Some(name) = suggested.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy().into_owned());
+    }
+    let mut formats = vec![current];
+    formats.extend(
+        ExportFormat::ALL
+            .into_iter()
+            .filter(|format| *format != current),
+    );
+    for format in formats {
+        dialog = dialog.add_filter(format.label(), format.extensions());
+    }
+    dialog
 }
 
-/// En modo Vista el ratón solo desplaza la imagen; un doble clic alterna ajustar y 100 %.
+/// Pone una imagen en el portapapeles del sistema.
+fn set_clipboard_image(image: RgbaImage) -> Result<TaskOutcome, AppError> {
+    let data = arboard::ImageData {
+        width: image.width() as usize,
+        height: image.height() as usize,
+        bytes: std::borrow::Cow::Owned(image.into_raw()),
+    };
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_image(data))
+        .map_err(|error| AppError::Clipboard(error.to_string()))?;
+    Ok(TaskOutcome::Copied)
+}
+
+/// En modo Vista el ratón primario solo desplaza la imagen; un doble clic alterna ajustar y
+/// 100 %. El botón secundario abre el menú contextual y nunca inicia un arrastre.
 fn view_interaction(
     ui: &egui::Ui,
     frame: &viewer::CanvasFrame,
     view: &mut ViewState,
+    fullscreen: bool,
+    actions: &mut Vec<Action>,
 ) -> Option<Pos2> {
     let response = &frame.response;
+    response.context_menu(|ui| {
+        if let Some(action) =
+            context_menu::show_entries(ui, &context_menu::viewer_entries(fullscreen))
+        {
+            actions.push(action);
+        }
+    });
     let panning = response.dragged_by(egui::PointerButton::Primary)
         || response.dragged_by(egui::PointerButton::Middle);
     if panning {
@@ -1197,18 +1830,15 @@ fn paint_loading_badge(ui: &mut egui::Ui, canvas: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::Rgba;
 
     #[test]
-    fn display_image_keeps_small_images_untouched() {
-        let image = RgbaImage::from_pixel(100, 50, Rgba([1, 2, 3, 255]));
-        assert_eq!(display_image(&image, 4096).resolution(), [100, 50]);
-    }
-
-    #[test]
-    fn display_image_shrinks_images_over_the_texture_limit() {
-        let image = RgbaImage::from_pixel(1000, 500, Rgba([1, 2, 3, 255]));
-        assert_eq!(display_image(&image, 250).resolution(), [250, 125]);
+    fn only_editing_actions_need_the_full_image() {
+        assert!(Action::ToggleEdit.needs_loaded_document());
+        assert!(Action::EditGeo(GeoOp::RotateCw).needs_loaded_document());
+        assert!(Action::Save.needs_loaded_document());
+        assert!(!Action::Next.needs_loaded_document());
+        assert!(!Action::ZoomIn.needs_loaded_document());
+        assert!(!Action::ToggleGallery.needs_loaded_document());
     }
 
     #[test]
