@@ -10,6 +10,7 @@
 //! *capabilities* de la app y abrir la página de Configuración para que el usuario confirme.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use thiserror::Error;
 
@@ -36,13 +37,15 @@ const PROG_ID_DESCRIPTION: &str = "Imagen de Colibri IMG";
 const APP_DISPLAY_NAME: &str = "Colibri IMG";
 const APP_DESCRIPTION: &str = "Visor y editor de imágenes rápido";
 
-/// Extensiones que se asocian a la aplicación.
-pub const EXTENSIONS: [&str; 9] = [
-    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".ico",
-];
-/// Extensiones que reciben además su propia entrada de menú porque Windows no siempre las
-/// clasifica como `image`. Comparten el nombre del verbo, así que no se duplican en el menú.
-pub const EXTRA_MENU_EXTENSIONS: [&str; 4] = [".webp", ".ico", ".tif", ".tiff"];
+/// Extensiones (con punto y en minúsculas) que se asocian a la aplicación, derivadas del catálogo
+/// único de [`crate::formats`]. Todas reciben su propia entrada de menú contextual además de la
+/// genérica de `SystemFileAssociations\image`.
+pub static EXTENSIONS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    crate::formats::SUPPORTED_EXTENSIONS
+        .iter()
+        .map(|extension| format!(".{extension}"))
+        .collect()
+});
 
 /// Subárbol de HKCU donde va cada entrada.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,7 +274,7 @@ pub fn install_plan(exe: &str) -> Vec<RegEntry> {
             CAPABILITIES_PATH,
         ),
     ];
-    for extension in EXTENSIONS {
+    for extension in EXTENSIONS.iter() {
         plan.push(RegEntry {
             root: Classes,
             key: format!("{extension}\\OpenWithProgids"),
@@ -281,17 +284,16 @@ pub fn install_plan(exe: &str) -> Vec<RegEntry> {
         plan.push(RegEntry::text(
             Classes,
             format!("{}\\SupportedTypes", app_key()),
-            extension,
+            extension.as_str(),
             "",
         ));
         plan.push(RegEntry::text(
             Software,
             format!("{}\\FileAssociations", capabilities_key()),
-            extension,
+            extension.as_str(),
             PROG_ID,
         ));
-    }
-    for extension in EXTRA_MENU_EXTENSIONS {
+        // Menú contextual propio de la extensión (Windows no siempre la clasifica como `image`).
         let key = extension_verb_key(extension);
         plan.push(RegEntry::text(Classes, &key, "", MENU_LABEL));
         plan.push(RegEntry::text(Classes, &key, "Icon", &icon));
@@ -331,13 +333,11 @@ pub fn uninstall_plan() -> Vec<Removal> {
             name: APP_KEY.to_owned(),
         },
     ];
-    for extension in EXTRA_MENU_EXTENSIONS {
+    for extension in EXTENSIONS.iter() {
         plan.push(Removal::Key {
             root: Classes,
             key: extension_verb_key(extension),
         });
-    }
-    for extension in EXTENSIONS {
         plan.push(Removal::Value {
             root: Classes,
             key: format!("{extension}\\OpenWithProgids"),
@@ -478,9 +478,9 @@ mod tests {
     }
 
     #[test]
-    fn plan_adds_menu_entry_for_extensions_outside_image_type() {
+    fn plan_adds_menu_entry_for_every_extension() {
         let plan = install_plan(EXE);
-        for extension in EXTRA_MENU_EXTENSIONS {
+        for extension in EXTENSIONS.iter() {
             let key = format!(r"SystemFileAssociations\{extension}\shell\ColibriIMG\command");
             assert!(
                 find(&plan, Root::Classes, &key, "").is_some(),
@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn plan_adds_open_with_progid_for_every_extension() {
         let plan = install_plan(EXE);
-        for extension in EXTENSIONS {
+        for extension in EXTENSIONS.iter() {
             let key = format!(r"{extension}\OpenWithProgids");
             let entry = find(&plan, Root::Classes, &key, PROG_ID)
                 .unwrap_or_else(|| panic!("falta OpenWithProgids en {extension}"));
@@ -517,12 +517,12 @@ mod tests {
         let caps = r"ColibriIMG\Capabilities";
         assert!(find(&plan, Root::Software, caps, "ApplicationName").is_some());
         assert!(find(&plan, Root::Software, caps, "ApplicationDescription").is_some());
-        for extension in EXTENSIONS {
+        for extension in EXTENSIONS.iter() {
             let entry = find(
                 &plan,
                 Root::Software,
                 r"ColibriIMG\Capabilities\FileAssociations",
-                extension,
+                extension.as_str(),
             )
             .unwrap_or_else(|| panic!("falta FileAssociations de {extension}"));
             assert_eq!(entry.data, RegData::Str(PROG_ID.into()));

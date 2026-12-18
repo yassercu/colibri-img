@@ -5,20 +5,11 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, AppResult};
 
-/// Extensiones (en minúsculas) que la aplicación sabe abrir.
-pub const SUPPORTED_EXTENSIONS: [&str; 9] = [
-    "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "ico",
-];
+pub use crate::formats::SUPPORTED_EXTENSIONS;
 
 /// Indica si la ruta tiene una extensión de imagen admitida (sin distinguir mayúsculas).
 pub fn is_supported_image(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            SUPPORTED_EXTENSIONS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(ext))
-        })
+    crate::formats::is_supported_path(path)
 }
 
 /// Comparación natural insensible a mayúsculas: `img2` < `img10`.

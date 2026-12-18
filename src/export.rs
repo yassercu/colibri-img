@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use image::codecs::bmp::BmpEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
+use image::codecs::qoi::QoiEncoder;
+use image::codecs::tga::TgaEncoder;
 use image::codecs::tiff::TiffEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, ImageEncoder, ImageError, RgbImage, RgbaImage};
@@ -23,10 +25,22 @@ pub enum ExportFormat {
     WebP,
     Bmp,
     Tiff,
+    Qoi,
+    Tga,
+    Pnm,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 5] = [Self::Png, Self::Jpeg, Self::WebP, Self::Bmp, Self::Tiff];
+    pub const ALL: [Self; 8] = [
+        Self::Png,
+        Self::Jpeg,
+        Self::WebP,
+        Self::Bmp,
+        Self::Tiff,
+        Self::Qoi,
+        Self::Tga,
+        Self::Pnm,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -35,6 +49,9 @@ impl ExportFormat {
             Self::WebP => "WebP",
             Self::Bmp => "BMP",
             Self::Tiff => "TIFF",
+            Self::Qoi => "QOI",
+            Self::Tga => "TGA",
+            Self::Pnm => "PPM",
         }
     }
 
@@ -45,6 +62,9 @@ impl ExportFormat {
             Self::WebP => "webp",
             Self::Bmp => "bmp",
             Self::Tiff => "tiff",
+            Self::Qoi => "qoi",
+            Self::Tga => "tga",
+            Self::Pnm => "ppm",
         }
     }
 
@@ -56,6 +76,9 @@ impl ExportFormat {
             Self::WebP => &["webp"],
             Self::Bmp => &["bmp"],
             Self::Tiff => &["tiff", "tif"],
+            Self::Qoi => &["qoi"],
+            Self::Tga => &["tga"],
+            Self::Pnm => &["ppm", "pnm"],
         }
     }
 
@@ -152,6 +175,27 @@ fn encode_into<W: Write + std::io::Seek>(
             height,
             ExtendedColorType::Rgba8,
         ),
+        ExportFormat::Qoi => QoiEncoder::new(writer).write_image(
+            image.as_raw(),
+            width,
+            height,
+            ExtendedColorType::Rgba8,
+        ),
+        ExportFormat::Tga => TgaEncoder::new(writer).write_image(
+            image.as_raw(),
+            width,
+            height,
+            ExtendedColorType::Rgba8,
+        ),
+        ExportFormat::Pnm => {
+            // PPM binario (P6) sin canal alfa: se compone sobre blanco igual que el JPEG.
+            let rgb = flatten_on_white(image);
+            let header = format!("P6\n{width} {height}\n255\n");
+            writer
+                .write_all(header.as_bytes())
+                .map_err(ImageError::IoError)?;
+            writer.write_all(rgb.as_raw()).map_err(ImageError::IoError)
+        }
     }
 }
 

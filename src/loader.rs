@@ -21,17 +21,23 @@ use std::thread;
 
 use egui::ColorImage;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 
+use crate::decoders;
 use crate::error::{AppError, AppResult};
+use crate::formats::{self, Decoder, FormatSpec};
 use crate::jpeg_fast;
 use crate::lru::ByteLru;
 use crate::pixels;
 use crate::thumb_cache;
 use crate::trace::{self, Stopwatch, ms};
+#[cfg(windows)]
+use crate::wic;
 
 /// Memoria máxima de decodificación permitida por imagen.
 const MAX_DECODE_ALLOC: u64 = 4 * 1024 * 1024 * 1024;
+/// Límite más estricto para formatos de coma flotante (HDR/EXR), que pueden pedir mucha memoria.
+const MAX_FLOAT_ALLOC: u64 = 512 * 1024 * 1024;
 /// No se precargan archivos mayores que esto (evita gastar memoria en vano).
 const MAX_PRELOAD_BYTES: u64 = 64 * 1024 * 1024;
 /// Presupuesto de píxeles de las imágenes completas en caché (RGBA8).
@@ -79,18 +85,27 @@ pub fn image_has_alpha(image: &RgbaImage) -> bool {
         .any(|pixel| pixel[3] < 255)
 }
 
-fn format_label(format: Option<image::ImageFormat>) -> String {
-    match format {
-        Some(image::ImageFormat::Png) => "PNG",
-        Some(image::ImageFormat::Jpeg) => "JPEG",
-        Some(image::ImageFormat::WebP) => "WebP",
-        Some(image::ImageFormat::Bmp) => "BMP",
-        Some(image::ImageFormat::Gif) => "GIF",
-        Some(image::ImageFormat::Tiff) => "TIFF",
-        Some(image::ImageFormat::Ico) => "ICO",
-        _ => "Desconocido",
+fn format_label(format: Option<ImageFormat>) -> String {
+    format.map_or_else(
+        || "Desconocido".to_owned(),
+        |format| formats::label_for_image_format(format).to_owned(),
+    )
+}
+
+fn format_error(path: &Path, message: impl Into<String>) -> AppError {
+    AppError::DecodeFormat {
+        path: path.to_path_buf(),
+        message: message.into(),
     }
-    .to_owned()
+}
+
+/// Ejecuta un decodificador externo y convierte un pánico en un error legible.
+fn guarded<T>(format: &str, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        Err(format!(
+            "el decodificador de {format} falló inesperadamente con este archivo."
+        ))
+    })
 }
 
 fn read_file(path: &Path) -> AppResult<Vec<u8>> {
@@ -110,13 +125,36 @@ fn oriented(image: RgbaImage, orientation: Orientation) -> RgbaImage {
     dynamic.into_rgba8()
 }
 
+fn extra_loaded(path: &Path, bytes: &[u8], rgba: RgbaImage, label: &str) -> LoadedImage {
+    LoadedImage {
+        path: path.to_path_buf(),
+        has_alpha: image_has_alpha(&rgba),
+        image: Arc::new(rgba),
+        format_label: label.to_owned(),
+        file_size: bytes.len() as u64,
+    }
+}
+
+#[cfg(windows)]
+fn wic_decode(path: &Path) -> Result<RgbaImage, String> {
+    guarded("WIC", || wic::decode(path))
+}
+
+#[cfg(not(windows))]
+fn wic_decode(_path: &Path) -> Result<RgbaImage, String> {
+    Err("Windows Imaging Component solo está disponible en Windows.".to_owned())
+}
+
 /// Decodifica un archivo completo aplicando la orientación EXIF.
 pub fn decode_file(path: &Path) -> AppResult<LoadedImage> {
     let bytes = read_file(path)?;
     decode_bytes(path, &bytes)
 }
 
-/// Decodificación completa desde memoria: `zune-jpeg` para JPEG y `image` para el resto.
+/// Decodificación completa desde memoria, detectando por firma y extensión:
+/// JPEG → ruta rápida `zune-jpeg`; SVG/PSD/JXL/RAW/AVIF → decodificadores propios; resto →
+/// crate `image`; y respaldo final con Windows Imaging Component cuando el decodificador interno
+/// falla o el formato solo lo entiende Windows.
 fn decode_bytes(path: &Path, bytes: &[u8]) -> AppResult<LoadedImage> {
     if jpeg_fast::is_jpeg(bytes) {
         let fast = jpeg_fast::read_header(bytes)
@@ -134,11 +172,114 @@ fn decode_bytes(path: &Path, bytes: &[u8]) -> AppResult<LoadedImage> {
             Err(reason) => trace::log("jpeg-general", path, &reason),
         }
     }
-    decode_general(path, bytes)
+    let spec = formats::spec_for_path(path);
+    match spec.map(|spec| spec.decoder) {
+        Some(Decoder::Svg) => match guarded("SVG", || decoders::decode_svg(bytes)) {
+            Ok(rgba) => Ok(extra_loaded(path, bytes, rgba, "SVG")),
+            Err(message) => Err(format_error(path, message)),
+        },
+        Some(Decoder::Psd) => match guarded("PSD", || decoders::decode_psd(bytes)) {
+            Ok(rgba) => Ok(extra_loaded(path, bytes, rgba, "PSD")),
+            Err(message) => Err(format_error(path, message)),
+        },
+        Some(Decoder::Jxl) => match guarded("JPEG XL", || decoders::decode_jxl(bytes)) {
+            Ok(rgba) => Ok(extra_loaded(path, bytes, rgba, "JPEG XL")),
+            Err(message) => match wic_decode(path) {
+                Ok(rgba) => Ok(extra_loaded(path, bytes, rgba, "JPEG XL")),
+                Err(wic_error) => Err(format_error(
+                    path,
+                    format!("{message} Tampoco se pudo abrir con Windows: {wic_error}"),
+                )),
+            },
+        },
+        Some(Decoder::Avif) => match guarded("AVIF", || decoders::decode_avif(bytes)) {
+            Ok(rgba) => Ok(extra_loaded(path, bytes, rgba, "AVIF")),
+            Err(message) => match wic_decode(path) {
+                Ok(rgba) => Ok(extra_loaded(path, bytes, rgba, "AVIF")),
+                Err(wic_error) => Err(format_error(
+                    path,
+                    format!("{message} Tampoco se pudo abrir con Windows: {wic_error}"),
+                )),
+            },
+        },
+        Some(Decoder::Metafile) => {
+            match guarded("metarchivo WMF/EMF", || decoders::decode_metafile(bytes)) {
+                Ok(rgba) => Ok(extra_loaded(
+                    path,
+                    bytes,
+                    rgba,
+                    spec.map_or("Metarchivo", |spec| spec.label),
+                )),
+                Err(message) => Err(format_error(path, message)),
+            }
+        }
+        Some(Decoder::Raw) => decode_raw_or_fallback(path, bytes),
+        Some(Decoder::Wic) => {
+            let label = spec.map_or("Imagen", |spec| spec.label);
+            wic_decode(path)
+                .map(|rgba| extra_loaded(path, bytes, rgba, label))
+                .map_err(|message| format_error(path, message))
+        }
+        Some(Decoder::Image) | None => decode_image_or_wic(path, bytes, spec),
+    }
 }
 
-/// Ruta general con la crate `image` (todos los formatos).
-fn decode_general(path: &Path, bytes: &[u8]) -> AppResult<LoadedImage> {
+/// RAW: `rawloader` primero; si no reconoce la cámara se intenta WIC (p. ej. CR3 con la extensión
+/// RAW de Windows) y, por último, la vista previa JPEG embebida más grande del archivo.
+fn decode_raw_or_fallback(path: &Path, bytes: &[u8]) -> AppResult<LoadedImage> {
+    match guarded("RAW", || decoders::decode_raw(bytes)) {
+        Ok(rgba) => Ok(extra_loaded(path, bytes, rgba, "RAW")),
+        Err(raw_error) => {
+            trace::log("raw-general", path, &raw_error);
+            if let Ok(rgba) = wic_decode(path) {
+                return Ok(extra_loaded(path, bytes, rgba, "RAW"));
+            }
+            if let Some(jpeg) = decoders::find_embedded_jpeg(bytes)
+                && let Ok(header) = jpeg_fast::read_header(jpeg)
+                && let Ok(preview) = jpeg_fast::decode_rgba(jpeg, None)
+            {
+                trace::log("raw-preview", path, "se usa la vista previa JPEG embebida");
+                let loaded =
+                    extra_loaded(path, bytes, oriented(preview, header.orientation), "RAW");
+                return Ok(LoadedImage {
+                    has_alpha: false,
+                    ..loaded
+                });
+            }
+            Err(format_error(
+                path,
+                format!(
+                    "no se pudo decodificar el RAW ({raw_error}). Windows no pudo abrirlo y el archivo no incluye una vista previa JPEG utilizable."
+                ),
+            ))
+        }
+    }
+}
+
+/// Formatos de la crate `image` (y extensiones desconocidas por contenido) con respaldo WIC.
+fn decode_image_or_wic(
+    path: &Path,
+    bytes: &[u8],
+    spec: Option<&'static FormatSpec>,
+) -> AppResult<LoadedImage> {
+    match decode_with_image(path, bytes) {
+        Ok(loaded) => Ok(loaded),
+        Err(image_error) => {
+            let label = spec.map_or("Imagen", |spec| spec.label);
+            match wic_decode(path) {
+                Ok(rgba) => Ok(extra_loaded(path, bytes, rgba, label)),
+                Err(wic_error) => {
+                    trace::log("wic-fallback", path, &wic_error);
+                    Err(image_error)
+                }
+            }
+        }
+    }
+}
+
+/// Ruta general con la crate `image`: incluye TGA por extensión, límites de memoria para
+/// HDR/EXR, orientación EXIF y etiqueta de formato.
+fn decode_with_image(path: &Path, bytes: &[u8]) -> AppResult<LoadedImage> {
     let io_err = |source| AppError::Io {
         path: path.to_path_buf(),
         source,
@@ -147,13 +288,24 @@ fn decode_general(path: &Path, bytes: &[u8]) -> AppResult<LoadedImage> {
         path: path.to_path_buf(),
         source,
     };
-    let reader = ImageReader::new(Cursor::new(bytes))
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(io_err)?;
+    if reader.format().is_none()
+        && let Some(format) =
+            formats::extension_of(path).and_then(|extension| formats::image_format_hint(&extension))
+    {
+        reader.set_format(format);
+    }
     let format = reader.format();
+    let float_format = matches!(format, Some(ImageFormat::Hdr | ImageFormat::OpenExr));
     let mut decoder = reader.into_decoder().map_err(decode_err)?;
     let mut limits = Limits::default();
-    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    limits.max_alloc = Some(if float_format {
+        MAX_FLOAT_ALLOC
+    } else {
+        MAX_DECODE_ALLOC
+    });
     decoder.set_limits(limits).map_err(decode_err)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let source_has_alpha = decoder.color_type().has_alpha();

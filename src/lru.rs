@@ -23,7 +23,7 @@ impl<K: Eq + Hash + Clone, V> ByteLru<K, V> {
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 

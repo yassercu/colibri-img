@@ -19,6 +19,8 @@ pub enum AppError {
         #[source]
         source: image::ImageError,
     },
+    #[error("No se pudo abrir «{}»: {message}", file_label(.path))]
+    DecodeFormat { path: PathBuf, message: String },
     #[error("No se pudo guardar «{}»: {source}. Prueba con otra carpeta o formato.", file_label(.path))]
     Encode {
         path: PathBuf,

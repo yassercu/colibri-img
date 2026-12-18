@@ -270,7 +270,7 @@ mod tests {
         let label: String = verb.get_value("").expect("texto del menú");
         assert_eq!(label, "Abrir con Colibri IMG");
 
-        for extension in EXTENSIONS {
+        for extension in EXTENSIONS.iter() {
             let key = sb
                 .key(Root::Classes, &format!(r"{extension}\OpenWithProgids"))
                 .unwrap_or_else(|| panic!("falta OpenWithProgids de {extension}"));

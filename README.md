@@ -53,6 +53,46 @@ resultado queda en `%LOCALAPPDATA%\ColibriIMG\logs\install.log`.
 - Todo lo necesario va dentro del `.exe` (logo, icono, fuentes); no escribe junto al `.exe`.
   Ajustes en `%APPDATA%\ColibriIMG`, cachés e informes en `%LOCALAPPDATA%\ColibriIMG`.
 
+## Formatos admitidos
+
+Colibri IMG abre más de 40 extensiones de imagen. La tabla completa y los decodificadores viven en
+`src/formats.rs` (fuente única para la navegación, los diálogos, la exportación y la integración
+con Windows).
+
+| Grupo | Extensiones | Cómo se decodifica | Exportar |
+|---|---|---|---|
+| Raster clásicos | `png` `jpg` `jpeg` `jfif` `webp` `bmp` `gif` `tif` `tiff` `ico` | crate `image` (JPEG por la ruta rápida `zune-jpeg`) | PNG, JPG, WebP, BMP, TIFF |
+| Otros raster | `tga` `pnm` `pbm` `pgm` `ppm` `pam` `qoi` `ff` `farbfeld` `hdr` `exr` `dds` | crate `image` | TGA, QOI, PPM (P6); el resto solo lectura |
+| JPEG XL | `jxl` | `jxl-oxide` (puro Rust), con respaldo WIC | solo lectura |
+| SVG | `svg` `svgz` | `resvg` + `usvg` + `tiny-skia`; tamaño intrínseco o 1024 px, conserva transparencia | solo lectura |
+| Photoshop | `psd` | crate `psd`: combina las capas visibles sobre el compuesto | solo lectura |
+| RAW de cámara | `dng` `cr2` `cr3` `nef` `arw` `orf` `rw2` `raf` `pef` `srw` | `rawloader` + demosaico bilineal; CR3 y cámaras no reconocidas: extensión RAW de Windows y, si no, la vista previa JPEG embebida más grande | solo lectura |
+| AVIF | `avif` | `oxideav-avif` (AV1 puro en Rust), con respaldo WIC | solo lectura |
+| HEIC/HEIF | `heic` `heif` | Windows Imaging Component | solo lectura |
+| JPEG XR | `jxr` `wdp` `hdp` | Windows Imaging Component | solo lectura |
+| Metarchivos | `wmf` `emf` | crate `metafile` (WMF/EMF/EMF+ → SVG) y rasterizado con `resvg` | solo lectura |
+| Cursores | `cur` | Windows Imaging Component | solo lectura |
+
+Notas:
+
+- **Animaciones** (GIF, WebP, APNG, AVIF animado…): se muestra el primer fotograma.
+- **Orientación EXIF**: se aplica en JPEG, WebP y TIFF (y en TIFF/RAW vía sus etiquetas); en los
+  formatos WIC (HEIC/HEIF, JPEG XR, CUR…) se lee `System.Photo.Orientation` y se gira o voltea.
+- **HEIC/HEIF** necesita los códecs de Windows: «Extensiones de imagen HEIF» y «Extensiones de
+  vídeo HEVC» (Microsoft Store). **JPEG XR** y **CUR** usan el códec integrado de Windows. Si WIC
+  no encuentra el códec, la aplicación muestra un error claro en español indicando qué instalar.
+- **AVIF** no depende de códecs externos: se decodifica en Rust puro; si fallara, se intenta WIC
+  (que requiere la «Extensión de vídeo AV1»).
+- **RAW**: las fotos se revelan con niveles negro/blanco, balance de blancos, curva sRGB y
+  demosaico bilineal; se limita la memoria (150 Mpx) y nunca se usa `unwrap` con datos del
+  archivo. `rawloader` no soporta Canon CR3: para `.cr3` se intenta la extensión RAW de Windows y,
+  si no está, se muestra la vista previa JPEG embebida del propio archivo.
+- **DDS**: la crate `image` solo decodifica texturas comprimidas DXT1/DXT3/DXT5 (BC1–BC3).
+- **Límites de memoria**: 4 GB para la crate `image`, 512 MB en HDR/EXR, 150 Mpx en
+  RAW/PSD/JXL/AVIF/WIC y 8192 px de lado (64 Mpx) al rasterizar SVG. Los errores de archivos
+  dañados o demasiado grandes se muestran en español sin cerrar la aplicación.
+- La ayuda (`F1`) incluye la lista resumida de formatos.
+
 ### Solución de problemas
 
 **Si no aparece ninguna ventana** (el proceso sigue en el Administrador de tareas):
@@ -144,7 +184,7 @@ Las flechas navegan en ambos modos; en Edición avisan antes si hay cambios sin 
 | `Ctrl+E` | Abrir con… (selector de Windows) |
 | Clic derecho | Menú contextual de la imagen o miniatura |
 | `F11` | Pantalla completa |
-| `F1` | Ayuda de atajos |
+| `F1` | Ayuda de atajos y formatos admitidos |
 
 Solo en Edición:
 
@@ -177,9 +217,10 @@ por defecto y se avisa.
 En el menú ⚙ de la barra flotante, **Integración con Windows…** abre un diálogo con:
 
 - **Añadir al menú contextual de imágenes**: instala (o quita) «Abrir con Colibri IMG» en el clic
-  derecho de PNG, JPG, JPEG, WebP, BMP, GIF, TIF, TIFF e ICO, y registra la app en «Abrir con». El
-  estado inicial se lee del registro. Si moviste el programa, las entradas apuntan a la ruta vieja:
-  aparece **Actualizar rutas** (o pulsa de nuevo el botón de predeterminada).
+  derecho de todas las extensiones admitidas (PNG, JPG, WebP, GIF, TIFF, SVG, PSD, RAW, AVIF,
+  HEIC, JXL, WMF/EMF…) y registra la app en «Abrir con». El estado inicial se lee del registro. Si
+  moviste el programa, las entradas apuntan a la ruta vieja: aparece **Actualizar rutas** (o pulsa
+  de nuevo el botón de predeterminada).
 - **Establecer como predeterminada para imágenes**: registra todo lo anterior y abre la
   Configuración de Windows en la página de Colibri IMG. Windows 10/11 **no permite** fijar la app
   predeterminada desde un programa (la elección del usuario está protegida), así que Windows pedirá
@@ -194,7 +235,7 @@ Todo se escribe solo en `HKCU\Software` (sin administrador):
 |---|---|
 | `Classes\ColibriIMG.Image` (+ `DefaultIcon`, `shell\open\command`) | ProgID «Imagen de Colibri IMG» |
 | `Classes\.ext\OpenWithProgids` (valor `ColibriIMG.Image`) | Aparece en «Abrir con» |
-| `Classes\SystemFileAssociations\image\shell\ColibriIMG` y `...\.webp`, `.ico`, `.tif`, `.tiff\shell\ColibriIMG` | Menú contextual clásico |
+| `Classes\SystemFileAssociations\image\shell\ColibriIMG` y `...\.<ext>\shell\ColibriIMG` (una por cada extensión admitida) | Menú contextual clásico |
 | `Classes\Applications\ColibriIMG.exe` | Nombre, icono y comando para «Abrir con» |
 | `ColibriIMG\Capabilities` y `RegisteredApplications\ColibriIMG` | Aplicaciones predeterminadas |
 

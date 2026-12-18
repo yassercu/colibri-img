@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::file_label;
+use crate::formats;
 use crate::strings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,18 +14,9 @@ pub struct FileInfo {
     pub bytes: Option<u64>,
 }
 
-/// Nombre legible del formato según la extensión.
+/// Nombre legible del formato según la extensión (catálogo único en [`formats`]).
 pub fn format_from_extension(path: &Path) -> String {
-    let extension = path
-        .extension()
-        .map(|ext| ext.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    match extension.as_str() {
-        "jpg" | "jpeg" => "JPEG".to_owned(),
-        "tif" | "tiff" => "TIFF".to_owned(),
-        "" => "Desconocido".to_owned(),
-        other => other.to_uppercase(),
-    }
+    formats::label_for_path(path)
 }
 
 impl FileInfo {
@@ -80,7 +72,9 @@ mod tests {
     fn extension_maps_to_readable_format() {
         assert_eq!(format_from_extension(Path::new("a.JPG")), "JPEG");
         assert_eq!(format_from_extension(Path::new("a.tif")), "TIFF");
-        assert_eq!(format_from_extension(Path::new("a.webp")), "WEBP");
+        assert_eq!(format_from_extension(Path::new("a.webp")), "WebP");
+        assert_eq!(format_from_extension(Path::new("a.heic")), "HEIC");
+        assert_eq!(format_from_extension(Path::new("a.dng")), "RAW");
         assert_eq!(format_from_extension(Path::new("a")), "Desconocido");
     }
 

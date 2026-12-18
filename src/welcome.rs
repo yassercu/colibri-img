@@ -216,7 +216,7 @@ fn ask_body(ui: &mut Ui, request: &mut Option<Request>) {
     for line in [
         "Se copia a tu carpeta de usuario (no se toca «Archivos de programa»).",
         "Se crea un acceso directo en el menú Inicio.",
-        "Se añade a «Abrir con» y se asocia a tus imágenes (PNG, JPG, WebP, BMP, GIF, TIFF e ICO).",
+        "Se añade a «Abrir con» y se asocia a tus imágenes (más de 50 formatos: PNG, JPG, WebP, GIF, TIFF, SVG, PSD, RAW, AVIF, HEIC…).",
     ] {
         ui.horizontal_top(|ui| {
             ui.label("•");

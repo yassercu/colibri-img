@@ -1,47 +1,6 @@
 //! Colibri IMG: visor y editor de imágenes rápido para Windows.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
-mod app;
-mod bar;
-mod branding;
-mod cli;
-mod context_menu;
-mod diagnostics;
-mod dialogs;
-mod editor;
-mod error;
-mod escape;
-mod export;
-mod file_info;
-mod floatbar;
-mod folder;
-mod gallery;
-mod icon_art;
-mod icons;
-mod install;
-mod jpeg_fast;
-mod loader;
-mod lru;
-mod os_actions;
-mod panels;
-mod pixels;
-mod renderer;
-mod settings;
-mod shell_dialog;
-mod shell_integration;
-mod shortcuts;
-mod startup;
-mod strings;
-mod tasks;
-mod textures;
-mod theme;
-mod thumb_cache;
-mod toast;
-mod trace;
-mod viewer;
-mod welcome;
-mod window_chrome;
-
 use std::any::Any;
 use std::ffi::OsString;
 use std::panic::AssertUnwindSafe;
@@ -49,7 +8,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use renderer::RendererKind;
+use colibri_img::renderer::RendererKind;
+use colibri_img::{app, branding, cli, diagnostics, install, renderer, startup, trace};
 
 /// Si la ventana falla antes de este tiempo se prueba el siguiente motor gráfico; pasado, se
 /// considera un fallo en uso normal y no se relanza.

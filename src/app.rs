@@ -919,7 +919,7 @@ impl ColibriApp {
             .spawn(move || {
                 let mut dialog = rfd::FileDialog::new()
                     .set_title("Abrir imagen")
-                    .add_filter("Imágenes", &SUPPORTED_EXTENSIONS);
+                    .add_filter("Imágenes", SUPPORTED_EXTENSIONS.as_slice());
                 if let Some(directory) = directory {
                     dialog = dialog.set_directory(directory);
                 }

@@ -43,7 +43,7 @@ impl Dialog {
 }
 
 /// Atajos de teclado mostrados en la ayuda.
-const SHORTCUTS: [(&str, &str); 35] = [
+const SHORTCUTS: [(&str, &str); 36] = [
     ("Ctrl+O", "Abrir imagen"),
     ("← / →", "Imagen anterior / siguiente"),
     ("Inicio / Fin", "Primera / última imagen de la carpeta"),
@@ -94,6 +94,10 @@ const SHORTCUTS: [(&str, &str); 35] = [
     ("Galería: Enter / doble clic", "Abrir en grande"),
     ("Galería: deslizador", "Tamaño de las miniaturas"),
     ("Arrastrar y soltar", "Abrir una imagen desde el Explorador"),
+    (
+        "Formatos",
+        "PNG, JPG, WebP, BMP, GIF, TIFF, ICO, TGA, PNM, QOI, Farbfeld, HDR, EXR, DDS, JXL, SVG, PSD, RAW, AVIF, HEIC, JPEG XR, WMF/EMF y CUR",
+    ),
 ];
 
 enum Choice {

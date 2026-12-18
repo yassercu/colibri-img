@@ -1,7 +1,8 @@
 //! Textos de la interfaz (español) y formateadores. Un solo lugar para traducir o ajustar el tono.
 
 pub const EMPTY_TITLE: &str = "Arrastra una imagen o pulsa Ctrl+O";
-pub const EMPTY_HINT: &str = "Formatos: PNG, JPG, WebP, BMP, GIF, TIFF e ICO";
+pub const EMPTY_HINT: &str =
+    "Formatos: PNG, JPG, WebP, GIF, TIFF, SVG, PSD, RAW, AVIF, HEIC, JXL y muchos más";
 pub const OPEN_BUTTON: &str = "Abrir imagen…";
 pub const DROP_HINT: &str = "Suelta la imagen para abrirla";
 
@@ -33,8 +34,7 @@ pub const NOTHING_TO_SAVE: &str = "No hay cambios que guardar.";
 pub const COPIED: &str = "Imagen copiada al portapapeles.";
 pub const PATH_COPIED: &str = "Ruta del archivo copiada.";
 pub const NOT_A_FILE: &str = "Arrastra un archivo de imagen, no una carpeta.";
-pub const UNSUPPORTED_FILE: &str =
-    "Ese archivo no es una imagen compatible (PNG, JPG, WebP, BMP, GIF, TIFF o ICO).";
+pub const UNSUPPORTED_FILE: &str = "Ese archivo no es una imagen compatible. Pulsa F1 o consulta el README para ver los formatos admitidos.";
 pub const CROP_INVALID: &str =
     "La selección de recorte es demasiado pequeña. Amplíala e inténtalo de nuevo.";
 pub const NO_IMAGE_TO_EDIT: &str = "Abre una imagen para poder editarla.";
