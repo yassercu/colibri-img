@@ -1,6 +1,6 @@
 [package]
 name = "colibri-img"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 description = "Colibri IMG: visor y editor rápido de imágenes"
 build = "build.rs"

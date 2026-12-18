@@ -8,8 +8,8 @@ use crate::icon_art::square_icon;
 
 pub const APP_NAME: &str = "Colibri IMG";
 const LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
-/// Lado del icono de ventana (cuadrado).
-const ICON_SIDE: u32 = 128;
+/// Lado del icono de ventana (cuadrado). Alto para que se vea nítido en pantallas de alta densidad.
+const ICON_SIDE: u32 = 256;
 
 /// Decodifica el logo embebido.
 pub fn logo_image() -> Option<RgbaImage> {
