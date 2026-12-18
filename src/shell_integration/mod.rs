@@ -16,8 +16,13 @@ use thiserror::Error;
 #[cfg(windows)]
 mod registry;
 
+#[cfg(all(windows, test))]
+pub use registry::detect_in;
 #[cfg(windows)]
-pub use registry::{detect_state, install, open_default_apps_settings, uninstall};
+pub use registry::{
+    Layout, detect_state, install, install_in, notify_association_change,
+    open_default_apps_settings, uninstall, uninstall_in,
+};
 
 /// ProgID propio de las imágenes abiertas con Colibri IMG.
 pub const PROG_ID: &str = "ColibriIMG.Image";

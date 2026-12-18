@@ -11,6 +11,7 @@ use crate::error::file_label;
 use crate::file_info::FileInfo;
 use crate::shell_dialog::ShellDialogState;
 use crate::strings;
+use crate::welcome::WelcomeState;
 
 pub enum Dialog {
     None,
@@ -20,6 +21,7 @@ pub enum Dialog {
     Working(&'static str),
     Help,
     Shell(Box<ShellDialogState>),
+    Welcome(Box<WelcomeState>),
     Properties(Box<FileInfo>),
 }
 
@@ -123,6 +125,7 @@ impl ColibriApp {
             }
             Dialog::Help => help_window(ctx),
             Dialog::Shell(state) => self.shell_dialog(ctx, state),
+            Dialog::Welcome(state) => self.welcome_dialog(ctx, state),
             Dialog::Properties(info) => properties_dialog(ctx, info),
         };
         // Si el manejador abrió otro diálogo por su cuenta, ese tiene prioridad.

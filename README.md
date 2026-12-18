@@ -2,6 +2,68 @@
 
 Visor y editor de imágenes rápido para Windows (Rust + egui).
 
+## Instalación y primer uso
+
+Colibri IMG es **un único `ColibriIMG.exe` portable**: no necesita instalador, permisos de
+administrador ni el «Visual C++ Redistributable» (el runtime de C va enlazado de forma estática).
+
+1. Descarga y descomprime `ColibriIMG.exe` donde quieras (Descargas, Escritorio…) y haz doble clic.
+2. La **primera vez** aparece un diálogo de bienvenida. **«Instalar y establecer como
+   predeterminada»** instala el programa *solo para tu usuario*:
+   - copia el `.exe` a `%LOCALAPPDATA%\Programs\ColibriIMG\ColibriIMG.exe`;
+   - crea el acceso directo `Colibri IMG` en el menú Inicio (`%APPDATA%\Microsoft\Windows\Start Menu\Programs`);
+   - registra la integración con Windows (ver más abajo) apuntando a la copia instalada;
+   - guarda `%LOCALAPPDATA%\ColibriIMG\installed.json` (versión y ruta);
+   - abre la Configuración de Windows para que confirmes Colibri IMG como aplicación
+     predeterminada (Windows no permite fijarlo por código) y, al pulsar **Continuar**, reabre la
+     copia instalada (con la misma imagen, si se abrió una).
+3. **«Solo usar portable»** no instala nada y no vuelve a preguntar (`portable.json`). Siempre se
+   puede instalar después desde ⚙ → *Integración con Windows…* → **Instalar en mi cuenta**.
+
+El diálogo no se repite en cada arranque: solo aparece si no hay instalación válida (marcador y
+copia instalada presentes), no se eligió «portable» y no se ejecuta ya la copia instalada o una
+compilación de desarrollo. `COLIBRI_NO_INSTALL=1` lo desactiva. Para actualizar, ejecuta
+`--install` con el `.exe` nuevo.
+
+Sin administrador y sin UAC: nunca se escribe en `Program Files` ni en `HKLM`.
+
+### Línea de comandos
+
+| Orden | Efecto |
+|---|---|
+| `ColibriIMG.exe [imagen]` | Abre la aplicación (así la invoca Windows con `"<exe>" "%1"`; admite rutas con espacios y acentos) |
+| `ColibriIMG.exe --install [imagen]` | Instala para el usuario actual sin diálogo y termina (código de salida 0 = correcto). Si se indica una imagen, la abre con la copia instalada al terminar |
+| `ColibriIMG.exe --uninstall` | Quita el acceso directo, las entradas de registro propias, `installed.json` y la copia instalada |
+
+`--uninstall` **nunca** borra tus imágenes, tus ajustes ni tu elección de aplicación
+predeterminada (`UserChoice`) y solo borra la carpeta de instalación si queda vacía. También está
+en ⚙ → *Integración con Windows…* → **Desinstalar**. Como es una aplicación de ventana, desde
+PowerShell hay que esperarla: `Start-Process -Wait -PassThru .\ColibriIMG.exe --install`. El
+resultado queda en `%LOCALAPPDATA%\ColibriIMG\logs\install.log`.
+
+### Requisitos
+
+- Windows 10 u 11 de **64 bits (x64)**. Para ARM64: `rustup target add aarch64-pc-windows-msvc` y
+  `cargo build --release --target aarch64-pc-windows-msvc` (la configuración de
+  `.cargo/config.toml` ya enlaza el CRT de forma estática; no se ha probado en ARM).
+- Una GPU con DirectX 12 o Vulkan, o simplemente Windows 10/11: si no hay GPU compatible se
+  usa DirectX 12 por software (WARP) y, como último recurso, OpenGL.
+- Todo lo necesario va dentro del `.exe` (logo, icono, fuentes); no escribe junto al `.exe`.
+  Ajustes en `%APPDATA%\ColibriIMG`, cachés e informes en `%LOCALAPPDATA%\ColibriIMG`.
+
+### Solución de problemas
+
+Si la aplicación no puede abrirse, muestra un cuadro de diálogo con el motivo y deja un informe en
+`%LOCALAPPDATA%\ColibriIMG\logs\crash.log`. Antes de rendirse prueba automáticamente tres motores
+gráficos (GPU con `wgpu`, DirectX 12 por software `wgpu-warp` y OpenGL `glow`) y recuerda el que
+funcionó en `%LOCALAPPDATA%\ColibriIMG\renderer.txt`.
+
+| Variable de entorno | Para qué |
+|---|---|
+| `COLIBRI_RENDERER=glow` (o `wgpu-warp`, `wgpu`; admite lista `wgpu-warp,glow`) | Forzar el motor gráfico; `wgpu` restablece el recordado |
+| `COLIBRI_LOG=1` | Registro de arranque en `%LOCALAPPDATA%\ColibriIMG\logs\startup.log` |
+| `COLIBRI_NO_INSTALL=1` | No ofrecer la instalación |
+| `COLIBRI_TRACE=1` | Tiempos de carga en `stderr` |
 ## Modos
 
 - **Vista** (por defecto): la imagen ocupa casi toda la ventana. Una barra flotante con iconos
@@ -102,7 +164,7 @@ En el menú ⚙ de la barra flotante, **Integración con Windows…** abre un di
   que confirmes el cambio. Si no puede abrir la página de la app, abre la lista general de
   *Aplicaciones predeterminadas*: busca «Colibri IMG» y elígela para cada tipo de imagen.
 - Aviso visible si el programa se ejecuta desde una carpeta temporal o de compilación (`target`):
-  la asociación apuntaría a esa ruta. Copia antes `ColibriIMG.exe` a una carpeta fija.
+  la asociación apuntaría a esa ruta. Usa **Instalar en mi cuenta** (copia el programa a tu carpeta de usuario).
 
 Todo se escribe solo en `HKCU\Software` (sin administrador):
 
@@ -170,6 +232,7 @@ de conversión **en el hilo de la interfaz** antes; ahora ~98 ms hasta tener la 
 en un hilo de fondo y 0 ms de conversión en la interfaz. En uso real, con la precarga, pasar a la
 imagen siguiente se pinta en < 1 ms. Miniatura de un JPEG de 24 MP: 120 ms → 66 ms generada y
 0,35 ms desde la caché de disco.
+
 ## Desarrollo
 
 ```
@@ -177,4 +240,10 @@ cargo fmt
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
+```
+
+Comprobar que el ejecutable no depende del runtime de Visual C++ (lista sus DLL importadas):
+
+```powershell
+powershell -File scripts\list-imports.ps1 target\release\colibri-img.exe
 ```

@@ -1,0 +1,13 @@
+COLIBRI IMG - visor y editor rapido de imagenes para Windows 10/11 (64 bits)
+
+1. Haz doble clic en ColibriIMG.exe.
+2. En la ventana de bienvenida pulsa "Instalar y establecer como predeterminada".
+3. Windows abrira su Configuracion: elige Colibri IMG para tus tipos de imagen y confirma.
+
+No necesita permisos de administrador ni instalar nada mas: se instala solo para tu usuario
+(%LOCALAPPDATA%\Programs\ColibriIMG), con acceso directo en el menu Inicio.
+Si prefieres no instalarlo, pulsa "Solo usar portable".
+
+Desinstalar: ColibriIMG.exe --uninstall  (o Ajustes > Integracion con Windows > Desinstalar).
+Si no se abre: mira el mensaje que aparece y el informe en
+%LOCALAPPDATA%\ColibriIMG\logs\crash.log. Mas detalles en README.md.

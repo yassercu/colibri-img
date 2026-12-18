@@ -33,6 +33,7 @@ use crate::theme;
 use crate::toast::Toasts;
 use crate::trace;
 use crate::viewer::{self, KEY_ZOOM_STEP, ViewState};
+use crate::welcome::WelcomeState;
 
 /// Margen entre la imagen y el borde de la ventana en modo Vista.
 const VIEW_MARGIN: i8 = 6;
@@ -207,7 +208,11 @@ pub struct ColibriApp {
 }
 
 impl ColibriApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial: Option<PathBuf>,
+        first_run: bool,
+    ) -> Self {
         let settings_path = settings::default_path();
         let (settings, settings_error) = match settings_path.as_deref().map(Settings::load) {
             Some(Ok(loaded)) => (loaded, None),
@@ -288,10 +293,19 @@ impl ColibriApp {
         if crate::editor::font::annotation_font().is_none() {
             app.toasts.error(strings::FONT_MISSING);
         }
+        if first_run {
+            app.dialog = Dialog::Welcome(Box::new(WelcomeState::new(initial.clone())));
+        }
         if let Some(path) = initial {
             app.open_from_user(ctx, path);
         }
         app
+    }
+
+    /// Cierra la ventana sin preguntar (tras relanzar la copia instalada).
+    pub(crate) fn close_now(&mut self, ctx: &egui::Context) {
+        self.force_close = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
     pub(crate) fn dark(&self) -> bool {

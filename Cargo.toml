@@ -1,12 +1,12 @@
 [package]
 name = "colibri-img"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "Colibri IMG: visor y editor rápido de imágenes"
 build = "build.rs"
 
 [dependencies]
-eframe = "0.38"
+eframe = { version = "0.38", features = ["glow"] }
 egui = "0.38"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff", "ico"] }
 rfd = "0.18"
@@ -36,5 +36,6 @@ strip = true
 opt-level = 2
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.101", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_System_Console"] }
 winreg = { version = "0.56", default-features = false }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }

@@ -137,7 +137,7 @@ pub fn detect_in(layout: &Layout, exe: &Path) -> Result<IntegrationState, ShellE
 }
 
 /// Avisa al Explorador de que cambiaron las asociaciones para que refresque menús e iconos.
-fn notify_association_change() {
+pub fn notify_association_change() {
     use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
     // SAFETY: con SHCNF_IDLIST y SHCNE_ASSOCCHANGED ambos punteros se ignoran y pueden ser nulos.
     unsafe {

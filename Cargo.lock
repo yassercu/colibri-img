@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "colibri-img"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -624,6 +624,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tiny-skia 0.12.0",
+ "windows",
  "windows-sys 0.101.0",
  "winreg",
  "winres",
@@ -805,6 +806,7 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "egui_system_font_provider",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",

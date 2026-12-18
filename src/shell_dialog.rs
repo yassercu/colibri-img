@@ -6,6 +6,7 @@ use egui::{Align, Id, Layout, Modal, RichText, Ui};
 
 use crate::app::ColibriApp;
 use crate::dialogs::{Dialog, primary_button};
+use crate::install::{self, InstallContext, InstallMarker, InstallPaths};
 use crate::shell_integration::{self, IntegrationState, LocationWarning};
 
 /// Resultado de la última operación, mostrado dentro del diálogo.
@@ -20,12 +21,17 @@ enum Request {
     SetInstalled(bool),
     UpdatePaths,
     MakeDefault,
+    /// Copia el programa a la carpeta del usuario y crea el acceso directo.
+    InstallForUser,
+    UninstallForUser,
 }
 
 pub struct ShellDialogState {
     exe: Result<PathBuf, String>,
     state: Result<IntegrationState, String>,
     warning: Option<LocationWarning>,
+    /// Instalación hecha por Colibri IMG (installed.json), si existe.
+    marker: Option<InstallMarker>,
     message: Option<Message>,
 }
 
@@ -41,6 +47,7 @@ impl ShellDialogState {
             exe,
             state: Ok(IntegrationState::NotInstalled),
             warning,
+            marker: None,
             message: None,
         };
         dialog.refresh();
@@ -52,6 +59,9 @@ impl ShellDialogState {
             Ok(exe) => shell_integration::detect_state(exe).map_err(|error| error.to_string()),
             Err(error) => Err(error.clone()),
         };
+        self.marker = InstallPaths::from_env()
+            .ok()
+            .and_then(|paths| install::read_marker(&paths));
     }
 
     fn run(&mut self, request: Request) {
@@ -59,15 +69,18 @@ impl ShellDialogState {
             return;
         };
         let result = match request {
-            Request::SetInstalled(true) | Request::UpdatePaths => {
-                shell_integration::install(&exe).map(|()| INSTALLED_OK.to_owned())
-            }
-            Request::SetInstalled(false) => {
-                shell_integration::uninstall().map(|()| UNINSTALLED_OK.to_owned())
-            }
+            Request::SetInstalled(true) | Request::UpdatePaths => shell_integration::install(&exe)
+                .map(|()| INSTALLED_OK.to_owned())
+                .map_err(|error| error.to_string()),
+            Request::SetInstalled(false) => shell_integration::uninstall()
+                .map(|()| UNINSTALLED_OK.to_owned())
+                .map_err(|error| error.to_string()),
+            Request::InstallForUser => install_for_user(&exe),
+            Request::UninstallForUser => uninstall_for_user(&exe),
             Request::MakeDefault => shell_integration::install(&exe)
                 .and_then(|()| shell_integration::open_default_apps_settings())
-                .map(|target| target.instruction().to_owned()),
+                .map(|target| target.instruction().to_owned())
+                .map_err(|error| error.to_string()),
         };
         self.message = Some(match result {
             Ok(text) => Message {
@@ -76,13 +89,40 @@ impl ShellDialogState {
             },
             Err(error) => Message {
                 is_error: true,
-                text: error.to_string(),
+                text: error,
             },
         });
         self.refresh();
     }
 }
 
+/// Añade los avisos no fatales (uno por línea) al mensaje principal.
+fn with_warnings(mut text: String, warnings: &[String]) -> String {
+    for warning in warnings {
+        text.push('\n');
+        text.push_str(warning);
+    }
+    text
+}
+
+/// Instala para el usuario y resume el resultado (con los avisos, si los hubo).
+fn install_for_user(exe: &std::path::Path) -> Result<String, String> {
+    let context = InstallContext::live().map_err(|error| error.to_string())?;
+    let report = install::install(&context, exe).map_err(|error| error.to_string())?;
+    let text = format!("Instalado en tu usuario: {}", report.exe.display());
+    Ok(with_warnings(text, &report.warnings))
+}
+
+fn uninstall_for_user(exe: &std::path::Path) -> Result<String, String> {
+    let context = InstallContext::live().map_err(|error| error.to_string())?;
+    let report = install::uninstall(&context, exe).map_err(|error| error.to_string())?;
+    Ok(with_warnings(
+        UNINSTALLED_USER_OK.to_owned(),
+        &report.warnings,
+    ))
+}
+const UNINSTALLED_USER_OK: &str =
+    "Colibri IMG se desinstaló de tu usuario. Tus imágenes y ajustes no se han tocado.";
 const INSTALLED_OK: &str =
     "Listo: «Abrir con Colibri IMG» ya aparece al hacer clic derecho en una imagen.";
 const UNINSTALLED_OK: &str =
@@ -168,6 +208,8 @@ fn shell_body(ui: &mut Ui, state: &ShellDialogState, request: &mut Option<Reques
         }
     }
     ui.separator();
+    user_install_section(ui, state, usable, request);
+    ui.separator();
     ui.add_enabled_ui(usable, |ui| {
         if primary_button(ui, "Establecer como predeterminada para imágenes").clicked() {
             *request = Some(Request::MakeDefault);
@@ -183,6 +225,35 @@ fn shell_body(ui: &mut Ui, state: &ShellDialogState, request: &mut Option<Reques
         };
         ui.colored_label(color, &message.text);
     }
+}
+
+/// Instalación completa para el usuario (copia, acceso directo y asociaciones) o su desinstalación.
+fn user_install_section(
+    ui: &mut Ui,
+    state: &ShellDialogState,
+    usable: bool,
+    request: &mut Option<Request>,
+) {
+    ui.add_enabled_ui(usable, |ui| match &state.marker {
+        Some(marker) => {
+            ui.label(RichText::new(format!("Instalado para tu usuario en: {}", marker.exe)).weak());
+            if ui.button("Desinstalar").clicked() {
+                *request = Some(Request::UninstallForUser);
+            }
+        }
+        None => {
+            if ui.button("Instalar en mi cuenta").clicked() {
+                *request = Some(Request::InstallForUser);
+            }
+            ui.label(
+                RichText::new(
+                    "Copia el programa a tu carpeta de usuario y crea un acceso directo en Inicio.",
+                )
+                .weak()
+                .small(),
+            );
+        }
+    });
 }
 
 #[cfg(test)]
@@ -206,6 +277,7 @@ mod tests {
             exe: Err("sin ruta".into()),
             state: Err("sin ruta".into()),
             warning: None,
+            marker: None,
             message: None,
         };
         dialog.run(Request::MakeDefault);

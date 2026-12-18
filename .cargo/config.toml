@@ -1,0 +1,7 @@
+# Enlaza el runtime de C (CRT) de MSVC de forma estática: el .exe no necesita VCRUNTIME140.dll
+# ni el "Visual C++ Redistributable", que no viene instalado en todos los Windows.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
