@@ -32,6 +32,7 @@ use crate::textures::{self, Placeholder, PreviewView, TexEntry, TextureCache, Up
 use crate::theme;
 use crate::toast::Toasts;
 use crate::trace;
+use crate::update::{UpdateEvent, UpdateManager, UpdateStatus};
 use crate::viewer::{self, KEY_ZOOM_STEP, ViewState};
 use crate::welcome::WelcomeState;
 
@@ -118,6 +119,8 @@ pub enum Action {
     ToggleEdit,
     ToggleBars,
     ToggleHelp,
+    ToggleAbout,
+    CheckForUpdates,
     ToggleShellIntegration,
     SetTool(Tool),
     Geo(GeoOp),
@@ -205,6 +208,9 @@ pub struct ColibriApp {
     /// Sentido de la última navegación: la precarga mira más lejos en esa dirección.
     nav_forward: bool,
     first_frame_traced: bool,
+    pub(crate) update_manager: UpdateManager,
+    /// Propuesta de actualización en espera de que se cierre el diálogo actual.
+    pending_update: Option<(String, String, String)>,
 }
 
 impl ColibriApp {
@@ -237,6 +243,10 @@ impl ColibriApp {
                 TextureOptions::LINEAR,
             )
         });
+
+        let last_update_check = settings.last_update_check;
+        let mut update_manager = UpdateManager::new();
+        update_manager.seed_last_check(last_update_check);
 
         let mut app = Self {
             gallery: Gallery::new(ctx, settings.thumb_size),
@@ -284,6 +294,8 @@ impl ColibriApp {
             preload_for: None,
             nav_forward: true,
             first_frame_traced: false,
+            update_manager,
+            pending_update: None,
         };
         trace::milestone("aplicación creada");
         app.refresh_preview_side(ctx);
@@ -292,6 +304,14 @@ impl ColibriApp {
         }
         if crate::editor::font::annotation_font().is_none() {
             app.toasts.error(strings::FONT_MISSING);
+        }
+        // Si se ejecuta un exe más nuevo que la copia instalada, actualizarla.
+        match crate::install::sync_installed_copy() {
+            Ok(Some(message)) => app.toasts.success(message),
+            Ok(None) => {}
+            Err(error) => app
+                .toasts
+                .error(format!("No se pudo actualizar la copia instalada: {error}")),
         }
         if first_run {
             app.dialog = Dialog::Welcome(Box::new(WelcomeState::new(initial.clone())));
@@ -306,6 +326,110 @@ impl ColibriApp {
     pub(crate) fn close_now(&mut self, ctx: &egui::Context) {
         self.force_close = true;
         ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    /// Pide una comprobación de actualizaciones sin bloquear la interfaz.
+    pub(crate) fn check_for_updates_manual(&mut self) {
+        if self.update_manager.is_busy() {
+            self.toasts
+                .info("Ya hay una comprobación o descarga en curso…");
+            return;
+        }
+        self.toasts.info("Buscando actualizaciones…");
+        self.update_manager.start_check();
+    }
+
+    /// Lanza la descarga de la actualización disponible sin bloquear la interfaz.
+    pub(crate) fn start_update_download(&mut self, download_url: String) {
+        if self.update_manager.is_busy() {
+            self.toasts.info("Ya hay una descarga en curso…");
+            return;
+        }
+        self.toasts.info("Descargando actualización…");
+        self.update_manager.start_download(download_url);
+    }
+
+    /// Aplica la actualización descargada: ejecuta el script batch y cierra la app.
+    pub(crate) fn apply_update_now(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        if !matches!(self.update_manager.status, UpdateStatus::ReadyToApply) {
+            return Err("No hay actualización lista para aplicar".to_string());
+        }
+        let script_path = UpdateManager::create_update_script()?;
+        UpdateManager::apply_update(&script_path)?;
+        self.close_now(ctx);
+        Ok(())
+    }
+
+    /// Atiende los resultados de actualización en segundo plano y lanza la comprobación diaria.
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        if self.update_manager.should_check() && !self.update_manager.is_busy() {
+            self.update_manager.start_check();
+        }
+        if let Some(event) = self.update_manager.poll() {
+            if let Some(last) = self.update_manager.last_check {
+                self.settings.last_update_check = last;
+            }
+            self.handle_update_event(ctx, event);
+        }
+        if self.dialog.is_none()
+            && let Some((current, latest, download_url)) = self.pending_update.take()
+        {
+            self.dialog = Dialog::UpdateAvailable {
+                current,
+                latest,
+                download_url,
+            };
+        }
+        if self.update_manager.is_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Traduce un evento de actualización en avisos y diálogos visibles para el usuario.
+    fn handle_update_event(&mut self, ctx: &egui::Context, event: UpdateEvent) {
+        match event {
+            UpdateEvent::UpToDate { current } => {
+                self.toasts.success(format!(
+                    "Estás usando la versión más reciente (v{current})."
+                ));
+            }
+            UpdateEvent::Available {
+                current,
+                latest,
+                download_url,
+            } => {
+                self.toasts.info(format!(
+                    "Nueva versión disponible: v{latest} (tienes v{current})."
+                ));
+                if self.dialog.is_none() {
+                    self.dialog = Dialog::UpdateAvailable {
+                        current,
+                        latest,
+                        download_url,
+                    };
+                } else if !matches!(self.dialog, Dialog::About) {
+                    // Si hay otro diálogo abierto (bienvenida, etc.), se propone al cerrarlo.
+                    self.pending_update = Some((current, latest, download_url));
+                }
+            }
+            UpdateEvent::CheckFailed(message) => {
+                self.toasts.error(format!(
+                    "No se pudo comprobar si hay actualizaciones: {message}"
+                ));
+            }
+            UpdateEvent::DownloadReady => {
+                self.toasts
+                    .success("Actualización descargada. Reiniciando para aplicarla…");
+                if let Err(error) = self.apply_update_now(ctx) {
+                    self.toasts
+                        .error(format!("No se pudo aplicar la actualización: {error}"));
+                }
+            }
+            UpdateEvent::DownloadFailed(message) => {
+                self.toasts
+                    .error(format!("No se pudo descargar la actualización: {message}"));
+            }
+        }
     }
 
     pub(crate) fn dark(&self) -> bool {
@@ -1150,6 +1274,16 @@ impl ColibriApp {
                     Dialog::Help
                 };
             }
+            Action::ToggleAbout => {
+                self.dialog = if matches!(self.dialog, Dialog::About) {
+                    Dialog::None
+                } else {
+                    Dialog::About
+                };
+            }
+            Action::CheckForUpdates => {
+                self.check_for_updates_manual();
+            }
             Action::ToggleShellIntegration => {
                 self.dialog = if matches!(self.dialog, Dialog::Shell(_)) {
                     Dialog::None
@@ -1710,6 +1844,7 @@ impl eframe::App for ColibriApp {
         }
         self.refresh_preview_side(&ctx);
         self.poll_background(&ctx);
+        self.poll_updates(&ctx);
         self.handle_close_request(&ctx);
         self.handle_dropped_files(&ctx);
         self.note_activity(&ctx);

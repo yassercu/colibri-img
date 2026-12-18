@@ -53,6 +53,9 @@ impl ColibriApp {
             if pressed(Modifiers::NONE, Key::F1) {
                 actions.push(Action::ToggleHelp);
             }
+            if pressed(Modifiers::NONE, Key::F2) {
+                actions.push(Action::ToggleAbout);
+            }
             if typing {
                 return;
             }

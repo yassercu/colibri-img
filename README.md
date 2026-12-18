@@ -22,8 +22,9 @@ administrador ni el «Visual C++ Redistributable» (el runtime de C va enlazado 
 
 El diálogo no se repite en cada arranque: solo aparece si no hay instalación válida (marcador y
 copia instalada presentes), no se eligió «portable» y no se ejecuta ya la copia instalada o una
-compilación de desarrollo. `COLIBRI_NO_INSTALL=1` lo desactiva. Para actualizar, ejecuta
-`--install` con el `.exe` nuevo.
+compilación de desarrollo. `COLIBRI_NO_INSTALL=1` lo desactiva. Para actualizar, la propia
+aplicación comprueba GitHub cada día y también desde ⚙ → *Buscar actualizaciones* o *Acerca de (F2)*
+(ver [Actualizaciones](#actualizaciones)).
 
 Sin administrador y sin UAC: nunca se escribe en `Program Files` ni en `HKLM`.
 
@@ -36,6 +37,8 @@ Sin administrador y sin UAC: nunca se escribe en `Program Files` ni en `HKLM`.
 | `ColibriIMG.exe --diagnostico [imagen]` (o `--diagnose`) | Guarda un informe en `%LOCALAPPDATA%\ColibriIMG\logs\diagnostico.txt` y lo muestra en un cuadro de diálogo |
 | `ColibriIMG.exe --install [imagen]` | Instala para el usuario actual sin diálogo y termina (código de salida 0 = correcto). Si se indica una imagen, la abre con la copia instalada al terminar |
 | `ColibriIMG.exe --uninstall` | Quita el acceso directo, las entradas de registro propias, `installed.json` y la copia instalada |
+| `ColibriIMG.exe --check-updates` (o `--comprobar-actualizaciones`) | Comprueba GitHub y muestra el resultado en la consola (y en `%LOCALAPPDATA%\ColibriIMG\logs\update_check.txt`); código 0 si la comprobación tuvo éxito |
+| `ColibriIMG.exe --update` | Comprueba, descarga y aplica la actualización disponible; si ya está al día lo indica y termina |
 
 `--uninstall` **nunca** borra tus imágenes, tus ajustes ni tu elección de aplicación
 predeterminada (`UserChoice`) y solo borra la carpeta de instalación si queda vacía. También está
@@ -52,6 +55,20 @@ resultado queda en `%LOCALAPPDATA%\ColibriIMG\logs\install.log`.
   el sistema). El motor hardware fuerza DX12 para evitar cuelgues con drivers Vulkan/GL defectuosos.
 - Todo lo necesario va dentro del `.exe` (logo, icono, fuentes); no escribe junto al `.exe`.
   Ajustes en `%APPDATA%\ColibriIMG`, cachés e informes en `%LOCALAPPDATA%\ColibriIMG`.
+
+## Actualizaciones
+
+La aplicación se actualiza desde las releases de GitHub (`yassercu/colibri-img`):
+
+- **Comprobación diaria automática**: al arrancar y cada 24 horas consulta la última release.
+  El resultado se muestra siempre con un aviso (versión al día, actualización disponible o error).
+- **Comprobación manual**: botón **Buscar actualizaciones** en ⚙ y en *Acerca de* (`F2`).
+- Si hay una versión más nueva, se propone actualizar con un diálogo **"Nueva versión
+  disponible"** (`vActual → vNueva`). Al aceptar, se descarga el nuevo `ColibriIMG.exe` en segundo
+  plano (sin bloquear la interfaz) y, al terminar, un script sustituye el ejecutable y relanza la
+  aplicación actualizada. No requiere administrador.
+- La fecha de la última comprobación se guarda en `settings.json` (`last_update_check`), de modo
+  que no se repite la consulta hasta el día siguiente.
 
 ## Formatos admitidos
 

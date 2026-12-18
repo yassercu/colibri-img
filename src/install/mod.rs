@@ -261,6 +261,110 @@ pub fn first_run_pending() -> bool {
     })
 }
 
+/// Qué hacer con la copia instalada cuando se ejecuta un ejecutable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallSync {
+    /// No hay nada que sincronizar.
+    None,
+    /// Se ejecuta la copia instalada: solo actualizar la versión del marcador.
+    RefreshMarker,
+    /// Se ejecuta otro ejecutable más nuevo: reemplazar la copia instalada y el marcador.
+    UpdateInstalled,
+}
+
+/// Decide si hay que actualizar la copia instalada comparando la versión del ejecutable actual
+/// con la del marcador de instalación.
+pub fn plan_install_sync(
+    current_exe: &Path,
+    paths: &InstallPaths,
+    marker: Option<&InstallMarker>,
+    installed_exe_exists: bool,
+    current_version: &str,
+) -> InstallSync {
+    let Some(marker) = marker else {
+        return InstallSync::None;
+    };
+    let target_exe = paths.installed_exe();
+    if same_path(current_exe, &target_exe) {
+        return if crate::update::version_greater(current_version, &marker.version) {
+            InstallSync::RefreshMarker
+        } else {
+            InstallSync::None
+        };
+    }
+    if installed_exe_exists && crate::update::version_greater(current_version, &marker.version) {
+        InstallSync::UpdateInstalled
+    } else {
+        InstallSync::None
+    }
+}
+
+/// Si hay una copia instalada de una versión anterior y se ejecuta una más nueva, actualiza la
+/// copia instalada y el marcador. Devuelve un aviso si reemplazó la instalación.
+///
+/// Si se ejecuta la propia copia instalada (por ejemplo tras una autoactualización), solo
+/// refresca la versión del marcador.
+pub fn sync_installed_copy() -> Result<Option<String>, InstallError> {
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    let (Ok(current_exe), Ok(paths)) = (std::env::current_exe(), InstallPaths::from_env()) else {
+        return Ok(None);
+    };
+    let dev_build = shell_integration::location_warning(&current_exe, &std::env::temp_dir())
+        == Some(LocationWarning::BuildOutput);
+    if dev_build {
+        return Ok(None);
+    }
+    let marker = read_marker(&paths);
+    let target_exe = paths.installed_exe();
+    let installed_exe_exists = target_exe.is_file();
+    let current_version = env!("CARGO_PKG_VERSION");
+    match plan_install_sync(
+        &current_exe,
+        &paths,
+        marker.as_ref(),
+        installed_exe_exists,
+        current_version,
+    ) {
+        InstallSync::None => Ok(None),
+        InstallSync::RefreshMarker => {
+            let exe_text = shell_integration::display_exe(&target_exe)?;
+            write_marker(
+                &paths,
+                &InstallMarker {
+                    version: current_version.to_owned(),
+                    exe: exe_text,
+                },
+            )?;
+            Ok(None)
+        }
+        InstallSync::UpdateInstalled => {
+            std::fs::create_dir_all(paths.install_dir()).map_err(|source| {
+                InstallError::io("crear la carpeta", &paths.install_dir(), source)
+            })?;
+            let temp = target_exe.with_extension("exe.new");
+            std::fs::copy(&current_exe, &temp)
+                .map_err(|source| InstallError::io("copiar a", &temp, source))?;
+            std::fs::rename(&temp, &target_exe).map_err(|error| {
+                let _ = std::fs::remove_file(&temp);
+                InstallError::io("reemplazar", &target_exe, error)
+            })?;
+            let exe_text = shell_integration::display_exe(&target_exe)?;
+            write_marker(
+                &paths,
+                &InstallMarker {
+                    version: current_version.to_owned(),
+                    exe: exe_text,
+                },
+            )?;
+            Ok(Some(format!(
+                "Copia instalada actualizada a la versión v{current_version}."
+            )))
+        }
+    }
+}
+
 /// Qué hará la instalación con `source_exe`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallPlan {
@@ -508,5 +612,64 @@ mod tests {
         let found = read_marker(&paths);
         let _ = std::fs::remove_dir_all(&root);
         assert!(found.is_none());
+    }
+
+    #[test]
+    fn newer_exe_from_downloads_updates_older_install() {
+        let paths = paths();
+        let marker = marker(); // version 0.5.0
+        let plan = plan_install_sync(
+            Path::new(DOWNLOADS_EXE),
+            &paths,
+            Some(&marker),
+            true,
+            "0.7.1",
+        );
+        assert_eq!(plan, InstallSync::UpdateInstalled);
+    }
+
+    #[test]
+    fn same_or_older_exe_from_downloads_does_not_touch_install() {
+        let paths = paths();
+        let marker = marker(); // version 0.5.0
+        for version in ["0.5.0", "0.4.9"] {
+            let plan = plan_install_sync(
+                Path::new(DOWNLOADS_EXE),
+                &paths,
+                Some(&marker),
+                true,
+                version,
+            );
+            assert_eq!(plan, InstallSync::None);
+        }
+    }
+
+    #[test]
+    fn running_newer_installed_copy_only_refreshes_marker() {
+        let paths = paths();
+        let marker = marker(); // version 0.5.0
+        let installed = paths.installed_exe();
+        let plan = plan_install_sync(&installed, &paths, Some(&marker), true, "0.7.1");
+        assert_eq!(plan, InstallSync::RefreshMarker);
+    }
+
+    #[test]
+    fn no_marker_or_missing_installed_exe_means_no_sync() {
+        let paths = paths();
+        let marker = marker();
+        assert_eq!(
+            plan_install_sync(Path::new(DOWNLOADS_EXE), &paths, None, true, "0.7.1"),
+            InstallSync::None
+        );
+        assert_eq!(
+            plan_install_sync(
+                Path::new(DOWNLOADS_EXE),
+                &paths,
+                Some(&marker),
+                false,
+                "0.7.1"
+            ),
+            InstallSync::None
+        );
     }
 }

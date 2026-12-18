@@ -1,6 +1,6 @@
 [package]
 name = "colibri-img"
-version = "0.6.0"
+version = "0.7.1"
 edition = "2024"
 description = "Colibri IMG: visor y editor rápido de imágenes"
 build = "build.rs"
@@ -23,6 +23,7 @@ natord = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+reqwest = { version = "0.12", features = ["blocking", "json"] }
 raw-window-handle = "0.6"
 fast_image_resize = "6"
 zune-jpeg = "0.5.17"

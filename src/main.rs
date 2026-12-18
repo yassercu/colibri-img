@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use colibri_img::renderer::RendererKind;
-use colibri_img::{app, branding, cli, diagnostics, install, renderer, startup, trace};
+use colibri_img::{app, branding, cli, diagnostics, install, renderer, startup, trace, update};
 
 /// Si la ventana falla antes de este tiempo se prueba el siguiente motor gráfico; pasado, se
 /// considera un fallo en uso normal y no se relanza.
@@ -29,8 +29,39 @@ fn main() -> ExitCode {
             install::command::run(&command)
         }
         cli::Command::Diagnose => startup::diagnose(),
+        cli::Command::CheckUpdates => run_update_cli(false),
+        cli::Command::Update => run_update_cli(true),
         cli::Command::Safe(initial) => run_gui(initial, started, &args, Some("wgpu-warp")),
         cli::Command::Open(initial) => run_gui(initial, started, &args, None),
+    }
+}
+
+/// En release no hay consola propia: se engancha a la del proceso padre para mostrar el texto.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // Si no hay consola padre (doble clic), falla sin consecuencias.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
+/// Modo consola de actualización: `--check-updates` o `--update`.
+fn run_update_cli(apply: bool) -> ExitCode {
+    attach_parent_console();
+    let (message, success) = if apply {
+        update::cli_update()
+    } else {
+        update::cli_check_updates()
+    };
+    println!("{message}");
+    if success {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

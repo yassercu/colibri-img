@@ -11,15 +11,25 @@ use crate::error::file_label;
 use crate::file_info::FileInfo;
 use crate::shell_dialog::ShellDialogState;
 use crate::strings;
+use crate::update::UpdateStatus;
 use crate::welcome::WelcomeState;
 
 pub enum Dialog {
     None,
     Unsaved(PendingAction),
-    Overwrite { target: PathBuf, remember: bool },
+    Overwrite {
+        target: PathBuf,
+        remember: bool,
+    },
     Resize(Box<ResizeState>),
     Working(&'static str),
     Help,
+    About,
+    UpdateAvailable {
+        current: String,
+        latest: String,
+        download_url: String,
+    },
     Shell(Box<ShellDialogState>),
     Welcome(Box<WelcomeState>),
     Properties(Box<FileInfo>),
@@ -128,6 +138,12 @@ impl ColibriApp {
                 Dialog::Working(text)
             }
             Dialog::Help => help_window(ctx),
+            Dialog::About => about_window(ctx, self),
+            Dialog::UpdateAvailable {
+                current,
+                latest,
+                download_url,
+            } => self.update_available_dialog(ctx, current, latest, download_url),
             Dialog::Shell(state) => self.shell_dialog(ctx, state),
             Dialog::Welcome(state) => self.welcome_dialog(ctx, state),
             Dialog::Properties(info) => properties_dialog(ctx, info),
@@ -135,6 +151,53 @@ impl ColibriApp {
         // Si el manejador abrió otro diálogo por su cuenta, ese tiene prioridad.
         if self.dialog.is_none() {
             self.dialog = next;
+        }
+    }
+
+    /// Propone actualizar cuando hay una versión nueva en GitHub.
+    fn update_available_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        current: String,
+        latest: String,
+        download_url: String,
+    ) -> Dialog {
+        let mut accept = false;
+        let mut dismiss = false;
+        Modal::new(Id::unique("dialog_update")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading("Nueva versión disponible");
+            ui.add_space(8.0);
+            ui.label("Hay una versión más reciente de Colibri IMG en GitHub:");
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("v{current}  →  v{latest}"))
+                    .strong()
+                    .size(18.0),
+            );
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Actualizar ahora").clicked() {
+                    accept = true;
+                }
+                if ui.button("Más tarde").clicked() {
+                    dismiss = true;
+                }
+            });
+        });
+        // Modal::show cierra al pulsar Esc o clic fuera.
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+        if accept {
+            self.start_update_download(download_url);
+            Dialog::None
+        } else if dismiss || escape {
+            Dialog::None
+        } else {
+            Dialog::UpdateAvailable {
+                current,
+                latest,
+                download_url,
+            }
         }
     }
 
@@ -472,5 +535,109 @@ fn help_window(ctx: &egui::Context) -> Dialog {
         Dialog::Help
     } else {
         Dialog::None
+    }
+}
+
+fn about_window(ctx: &egui::Context, app: &mut ColibriApp) -> Dialog {
+    let mut close = false;
+    egui::Window::new(format!(
+        "Acerca de Colibri IMG v{}",
+        env!("CARGO_PKG_VERSION")
+    ))
+    .resizable(false)
+    .fixed_size(egui::vec2(450.0, 420.0))
+    .show(ctx, |ui| {
+        ui.vertical(|ui| {
+            ui.vertical_centered(|ui| {
+                ui.heading("Colibri IMG");
+                ui.add_space(8.0);
+                ui.label("Visor y editor de imágenes rápido y minimalista para Windows");
+                ui.add_space(4.0);
+                ui.label("Desarrollado con Rust y egui/eframe");
+                ui.add_space(16.0);
+                ui.label(format!("Versión: {}", env!("CARGO_PKG_VERSION")));
+            });
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            // Estado de actualización
+            match &app.update_manager.status {
+                UpdateStatus::NotChecked => {
+                    ui.label("Actualizaciones: nunca se ha verificado.");
+                }
+                UpdateStatus::Checking => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Buscando actualizaciones…");
+                    });
+                }
+                UpdateStatus::UpToDate { current } => {
+                    ui.label(format!(
+                        "Actualizaciones: estás usando la versión más reciente (v{current})."
+                    ));
+                }
+                UpdateStatus::Available { current, latest } => {
+                    ui.label(format!("Actualización disponible: v{current} → v{latest}"));
+                    ui.add_space(8.0);
+                    if ui.button("Descargar e instalar actualización").clicked()
+                        && let Some(update) = app.update_manager.available.clone()
+                    {
+                        app.start_update_download(update.download_url);
+                    }
+                }
+                UpdateStatus::Error(msg) => {
+                    ui.label(format!("No se pudo comprobar: {msg}"));
+                    ui.add_space(8.0);
+                    if ui.button("Reintentar").clicked() {
+                        app.check_for_updates_manual();
+                    }
+                }
+                UpdateStatus::Downloading => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Descargando actualización…");
+                    });
+                }
+                UpdateStatus::ReadyToApply => {
+                    ui.label("Actualización descargada, pendiente de reiniciar.");
+                    ui.add_space(8.0);
+                    if ui.button("Aplicar ahora").clicked()
+                        && let Err(e) = app.apply_update_now(ctx)
+                    {
+                        app.toasts.error(format!("No se pudo aplicar: {e}"));
+                    }
+                }
+                UpdateStatus::DownloadError(msg) => {
+                    ui.label(format!("No se pudo descargar: {msg}"));
+                    ui.add_space(8.0);
+                    if ui.button("Reintentar descarga").clicked() {
+                        if let Some(update) = app.update_manager.available.clone() {
+                            app.start_update_download(update.download_url);
+                        } else {
+                            app.check_for_updates_manual();
+                        }
+                    }
+                }
+            }
+
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if ui.button("Buscar actualizaciones").clicked() {
+                    app.check_for_updates_manual();
+                }
+                ui.add_space(8.0);
+                if ui.button("Cerrar").clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    if close || escape {
+        Dialog::None
+    } else {
+        Dialog::About
     }
 }

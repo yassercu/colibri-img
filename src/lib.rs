@@ -42,6 +42,7 @@ pub mod theme;
 pub mod thumb_cache;
 pub mod toast;
 pub mod trace;
+pub mod update;
 pub mod viewer;
 pub mod welcome;
 pub mod wic;

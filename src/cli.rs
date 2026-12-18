@@ -5,6 +5,8 @@
 //! * `--diagnostico` (o `--diagnose`): guarda un informe de arranque y lo muestra, y sale.
 //! * `--install`: instala para el usuario actual (sin diálogo, sin administrador) y sale.
 //! * `--uninstall`: quita lo que instaló Colibri IMG y sale.
+//! * `--check-updates`: comprueba si hay actualizaciones y muestra el resultado, y sale.
+//! * `--update`: comprueba, descarga y aplica la actualización disponible, y sale.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -21,6 +23,10 @@ pub enum Command {
     Uninstall,
     /// Escribir y mostrar un informe de diagnóstico, y salir.
     Diagnose,
+    /// Comprobar actualizaciones y mostrar el resultado, y salir.
+    CheckUpdates,
+    /// Comprobar, descargar y aplicar la actualización disponible, y salir.
+    Update,
 }
 
 /// Modo solicitado; el primero que aparece gana si se piden varios a la vez.
@@ -41,6 +47,8 @@ where
     let mut mode: Option<Mode> = None;
     let mut safe = false;
     let mut diagnose = false;
+    let mut check_updates = false;
+    let mut update = false;
     for arg in args {
         match arg.to_str() {
             Some(flag) if flag.eq_ignore_ascii_case("--install") => {
@@ -60,6 +68,15 @@ where
             {
                 diagnose = true;
             }
+            Some(flag)
+                if flag.eq_ignore_ascii_case("--check-updates")
+                    || flag.eq_ignore_ascii_case("--comprobar-actualizaciones") =>
+            {
+                check_updates = true;
+            }
+            Some(flag) if flag.eq_ignore_ascii_case("--update") => {
+                update = true;
+            }
             Some(flag) if flag.starts_with("--") => {}
             _ => {
                 if image.is_none() {
@@ -70,6 +87,12 @@ where
     }
     if diagnose {
         return Command::Diagnose;
+    }
+    if check_updates {
+        return Command::CheckUpdates;
+    }
+    if update {
+        return Command::Update;
     }
     match mode {
         Some(Mode::Install) => Command::Install(image),
@@ -172,5 +195,24 @@ mod tests {
             parse_strs(&["a.png", "b.png"]),
             Command::Open(Some(PathBuf::from("a.png")))
         );
+    }
+
+    #[test]
+    fn check_updates_flag_is_recognised() {
+        assert_eq!(parse_strs(&["--check-updates"]), Command::CheckUpdates);
+        assert_eq!(
+            parse_strs(&["--CHECK-UPDATES", "a.png"]),
+            Command::CheckUpdates
+        );
+        assert_eq!(
+            parse_strs(&["--comprobar-actualizaciones"]),
+            Command::CheckUpdates
+        );
+    }
+
+    #[test]
+    fn update_flag_is_recognised() {
+        assert_eq!(parse_strs(&["--update"]), Command::Update);
+        assert_eq!(parse_strs(&["--UPDATE"]), Command::Update);
     }
 }

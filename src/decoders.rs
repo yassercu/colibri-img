@@ -170,9 +170,11 @@ pub fn decode_avif(bytes: &[u8]) -> Result<RgbaImage, String> {
     let decoded = oxideav_avif::decode(bytes)
         .map_err(|error| format!("no se pudo decodificar el AVIF ({error})."))?;
     let (width, height) = (decoded.width(), decoded.height());
-    let data = decoded
+    let mut data = decoded
         .try_to_rgba8()
         .map_err(|error| format!("no se pudo convertir el AVIF a RGBA ({error})."))?;
+    // oxideav-avif entrega alfa premultiplicado; Colibri IMG trabaja con alfa recto.
+    unpremultiply_rgba(&mut data);
     RgbaImage::from_raw(width, height, data)
         .ok_or_else(|| "los píxeles del AVIF no coinciden con sus dimensiones.".to_owned())
 }

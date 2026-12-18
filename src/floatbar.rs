@@ -361,6 +361,12 @@ fn settings_menu(
     if ui.button("Atajos de teclado (F1)").clicked() {
         actions.push(Action::ToggleHelp);
     }
+    if ui.button("Acerca de (F2)").clicked() {
+        actions.push(Action::ToggleAbout);
+    }
+    if ui.button("Buscar actualizaciones").clicked() {
+        actions.push(Action::CheckForUpdates);
+    }
     if cfg!(windows) && ui.button("Integración con Windows…").clicked() {
         actions.push(Action::ToggleShellIntegration);
     }

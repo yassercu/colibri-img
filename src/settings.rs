@@ -21,6 +21,8 @@ pub struct Settings {
     pub jpeg_quality: u8,
     pub bar_position: BarPosition,
     pub auto_hide_bar: bool,
+    /// Segundos desde la época Unix de la última comprobación de actualizaciones.
+    pub last_update_check: u64,
 }
 
 impl Default for Settings {
@@ -31,6 +33,7 @@ impl Default for Settings {
             jpeg_quality: DEFAULT_JPEG_QUALITY,
             bar_position: BarPosition::Bottom,
             auto_hide_bar: true,
+            last_update_check: 0,
         }
     }
 }
@@ -128,6 +131,7 @@ mod tests {
             jpeg_quality: 70,
             bar_position: BarPosition::Left,
             auto_hide_bar: false,
+            last_update_check: 1234567890,
         };
         settings.save(&path).expect("guardar ajustes");
         let loaded = Settings::load(&path);
