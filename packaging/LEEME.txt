@@ -9,5 +9,14 @@ No necesita permisos de administrador ni instalar nada mas: se instala solo para
 Si prefieres no instalarlo, pulsa "Solo usar portable".
 
 Desinstalar: ColibriIMG.exe --uninstall  (o Ajustes > Integracion con Windows > Desinstalar).
-Si no se abre: mira el mensaje que aparece y el informe en
-%LOCALAPPDATA%\ColibriIMG\logs\crash.log. Mas detalles en README.md.
+
+SI NO SE ABRE (el proceso aparece en el Administrador de tareas pero no hay ventana):
+  - Ejecuta ColibriIMG-modo-seguro.cmd (o ColibriIMG.exe --safe): usa el motor por software.
+  - Mira %LOCALAPPDATA%\ColibriIMG\logs\startup.log (se escribe siempre). Busca
+    "ventana creada" y "primer frame pintado"; si dice "cuelgue detectado", el programa
+    ya intento otro motor automaticamente.
+  - Ejecuta ColibriIMG.exe --diagnostico para crear diagnostico.txt y enviarlo.
+  - Si startup.log NO existe, Windows/antivirus bloqueo el exe antes de ejecutarlo:
+    clic derecho en ColibriIMG.exe > Propiedades > Desbloquear, o permitirlo en Defender.
+
+Mas detalles en README.md.

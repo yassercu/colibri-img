@@ -1,12 +1,12 @@
 //! Motor gráfico con reserva automática.
 //!
-//! Un equipo sin GPU compatible con DirectX 12/Vulkan (máquina virtual, escritorio remoto,
-//! controladores antiguos) no puede crear la ventana con el motor por defecto. En ese caso se
-//! reintenta, en este orden, con:
+//! Un equipo con un controlador defectuoso (máquina virtual, escritorio remoto, drivers
+//! antiguos) puede colgarse al crear la ventana con el motor por defecto. El orden por defecto
+//! alterna tres pilas gráficas distintas para maximizar la compatibilidad:
 //!
-//! 1. `wgpu`: la GPU real (DirectX 12 / Vulkan / OpenGL).
-//! 2. `wgpu-warp`: DirectX 12 por software (WARP), incluido en Windows 10/11.
-//! 3. `glow`: OpenGL clásico.
+//! 1. `wgpu`: GPU real, forzando **DirectX 12** (más fiable que Vulkan/GL en Windows 11).
+//! 2. `glow`: OpenGL clásico (pila de drivers independiente de DX12).
+//! 3. `wgpu-warp`: DirectX 12 por software (WARP), incluido en Windows 10/11.
 //!
 //! winit no permite crear dos bucles de eventos en el mismo proceso, así que cada reintento se
 //! hace relanzando el ejecutable con `COLIBRI_RENDERER=<lista de motores que quedan>`. La
@@ -32,11 +32,11 @@ pub enum RendererKind {
     Glow,
 }
 
-/// Orden de intento por defecto.
+/// Orden de intento por defecto: DX12 hardware → OpenGL → DX12 software.
 pub const DEFAULT_ORDER: [RendererKind; 3] = [
     RendererKind::Wgpu,
-    RendererKind::WgpuSoftware,
     RendererKind::Glow,
+    RendererKind::WgpuSoftware,
 ];
 
 impl RendererKind {
@@ -128,6 +128,37 @@ pub fn remember(kind: RendererKind) {
     }
 }
 
+/// Configuración de `wgpu` para la GPU real: solo DX12 y un adaptador que no sea CPU.
+///
+/// Limitar los backends a DX12 evita enumerar adaptadores Vulkan/GL problemáticos, causa
+/// habitual de cuelgues antes de que aparezca la ventana en escritorios remotos y VMs.
+fn hardware_wgpu_options() -> eframe::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu;
+
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    setup.power_preference = wgpu::PowerPreference::HighPerformance;
+    setup.native_adapter_selector = Some(Arc::new(|adapters, _surface| {
+        adapters
+            .iter()
+            .find(|adapter| {
+                matches!(
+                    adapter.get_info().device_type,
+                    wgpu::DeviceType::DiscreteGpu
+                        | wgpu::DeviceType::IntegratedGpu
+                        | wgpu::DeviceType::VirtualGpu
+                )
+            })
+            .cloned()
+            .ok_or_else(|| "Windows no ofrece un adaptador DirectX 12 por hardware.".to_owned())
+    }));
+    eframe::WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(setup),
+        ..Default::default()
+    }
+}
+
 /// Configuración de `wgpu` que fuerza DirectX 12 con el adaptador por software (WARP).
 fn software_wgpu_options() -> eframe::WgpuConfiguration {
     use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
@@ -151,7 +182,10 @@ fn software_wgpu_options() -> eframe::WgpuConfiguration {
 /// Ajusta las opciones nativas de eframe al motor elegido.
 pub fn configure(kind: RendererKind, options: &mut eframe::NativeOptions) {
     match kind {
-        RendererKind::Wgpu => options.renderer = eframe::Renderer::Wgpu,
+        RendererKind::Wgpu => {
+            options.renderer = eframe::Renderer::Wgpu;
+            options.wgpu_options = hardware_wgpu_options();
+        }
         RendererKind::WgpuSoftware => {
             options.renderer = eframe::Renderer::Wgpu;
             options.wgpu_options = software_wgpu_options();
@@ -186,6 +220,18 @@ mod tests {
     fn chain_to_env_is_parsed_back_unchanged() {
         let chain = vec![RendererKind::WgpuSoftware, RendererKind::Glow];
         assert_eq!(parse_chain(&chain_to_env(&chain)), chain);
+    }
+
+    #[test]
+    fn default_order_alternates_dx12_opengl_and_warp() {
+        assert_eq!(
+            DEFAULT_ORDER,
+            [
+                RendererKind::Wgpu,
+                RendererKind::Glow,
+                RendererKind::WgpuSoftware
+            ]
+        );
     }
 
     #[test]

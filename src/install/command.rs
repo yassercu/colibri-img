@@ -98,7 +98,7 @@ pub fn run(command: &Command) -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(&mut output, error),
         },
-        Command::Open(_) => ExitCode::SUCCESS,
+        Command::Open(_) | Command::Safe(_) | Command::Diagnose => ExitCode::SUCCESS,
     }
 }
 

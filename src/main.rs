@@ -30,6 +30,7 @@ mod settings;
 mod shell_dialog;
 mod shell_integration;
 mod shortcuts;
+mod startup;
 mod strings;
 mod tasks;
 mod textures;
@@ -42,6 +43,7 @@ mod welcome;
 mod window_chrome;
 
 use std::any::Any;
+use std::ffi::OsString;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -54,48 +56,76 @@ use renderer::RendererKind;
 const FALLBACK_WINDOW: Duration = Duration::from_secs(20);
 
 fn main() -> ExitCode {
+    // Primera línea, antes de cualquier otra cosa: si este archivo no aparece, Windows o el
+    // antivirus bloquearon el exe antes de ejecutarlo (no es un fallo de la aplicación).
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    startup::log_entry(&args);
     diagnostics::install_panic_hook();
     trace::init();
     let started = Instant::now();
     // Windows pasa la ruta como primer argumento al usar «Abrir con» o la asociación `"%1"`.
-    match cli::parse(std::env::args_os().skip(1)) {
+    match cli::parse(args.iter().cloned()) {
         command @ (cli::Command::Install(_) | cli::Command::Uninstall) => {
             install::command::run(&command)
         }
-        cli::Command::Open(initial) => run_gui(initial, started),
+        cli::Command::Diagnose => startup::diagnose(),
+        cli::Command::Safe(initial) => run_gui(initial, started, &args, Some("wgpu-warp")),
+        cli::Command::Open(initial) => run_gui(initial, started, &args, None),
     }
 }
 
 /// Abre la aplicación con el primer motor gráfico disponible; si no arranca, lo reintenta con
 /// el siguiente y, si ninguno funciona, muestra el motivo en un cuadro de diálogo.
-fn run_gui(initial: Option<PathBuf>, started: Instant) -> ExitCode {
+fn run_gui(
+    initial: Option<PathBuf>,
+    started: Instant,
+    args: &[OsString],
+    forced: Option<&str>,
+) -> ExitCode {
     let env = std::env::var(renderer::RENDERER_ENV).ok();
-    let chain = renderer::startup_chain(env.as_deref(), renderer::load_saved());
-    let Some((&kind, fallbacks)) = chain.split_first() else {
+    let selected = forced.map(str::to_owned).or(env);
+    let chain = renderer::startup_chain(selected.as_deref(), renderer::load_saved());
+    let Some((&kind, _)) = chain.split_first() else {
         diagnostics::report_fatal("ARRANQUE", "no hay ningún motor gráfico disponible");
         return ExitCode::FAILURE;
     };
+    let fallbacks = startup::remaining_chain(&chain);
+    diagnostics::startup_log_detail(&format!("motor forzado: {selected:?}"));
     diagnostics::set_fallback_available(!fallbacks.is_empty());
     diagnostics::startup_log(&format!(
-        "arranque de la versión {}: motor {}, reserva [{}]",
-        env!("CARGO_PKG_VERSION"),
+        "cadena de motores: [{}] (actual {}, reserva [{}])",
+        renderer::chain_to_env(&chain),
         kind.id(),
         renderer::chain_to_env(fallbacks)
     ));
     let first_run = install::first_run_pending();
+    diagnostics::startup_log_detail(&format!("diálogo de bienvenida pendiente: {first_run}"));
+
+    startup::arm_watchdog();
+    startup::spawn_watchdog(kind, fallbacks, args);
+    diagnostics::startup_log(&format!("antes de run_native (motor {})", kind.id()));
 
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
         open_window(kind, initial.clone(), first_run)
     }));
+    startup::disarm_watchdog();
     let failure = match outcome {
         Ok(Ok(())) => {
             diagnostics::startup_log("la aplicación se cerró con normalidad");
             return ExitCode::SUCCESS;
         }
-        Ok(Err(error)) => error.to_string(),
-        Err(payload) => panic_text(payload.as_ref()),
+        Ok(Err(error)) => {
+            let text = error.to_string();
+            diagnostics::startup_log(&format!("error con el motor {}: {text}", kind.id()));
+            text
+        }
+        Err(payload) => {
+            let text = panic_text(payload.as_ref());
+            diagnostics::startup_log(&format!("pánico con el motor {}: {text}", kind.id()));
+            text
+        }
     };
-    handle_failure(kind, fallbacks, &failure, started, initial.as_deref())
+    handle_failure(kind, fallbacks, &failure, started, args)
 }
 
 /// Reintenta con el motor siguiente o, sin más opciones, informa al usuario.
@@ -104,12 +134,12 @@ fn handle_failure(
     fallbacks: &[RendererKind],
     failure: &str,
     started: Instant,
-    initial: Option<&std::path::Path>,
+    args: &[OsString],
 ) -> ExitCode {
     let context = format!("El motor gráfico «{}» falló", kind.id());
     if !fallbacks.is_empty() && started.elapsed() < FALLBACK_WINDOW {
         diagnostics::record_crash(&context, failure);
-        match relaunch_with(fallbacks, initial) {
+        match startup::relaunch_with_chain(fallbacks, args) {
             Ok(code) => return code,
             Err(error) => {
                 let detail = format!("{failure} (y no se pudo reintentar: {error})");
@@ -120,25 +150,6 @@ fn handle_failure(
     }
     diagnostics::report_fatal(&context, failure);
     ExitCode::FAILURE
-}
-
-/// Vuelve a ejecutar este programa con los motores que quedan y espera a que termine.
-fn relaunch_with(
-    chain: &[RendererKind],
-    initial: Option<&std::path::Path>,
-) -> std::io::Result<ExitCode> {
-    let mut command = std::process::Command::new(std::env::current_exe()?);
-    if let Some(image) = initial {
-        command.arg(image);
-    }
-    command.env(renderer::RENDERER_ENV, renderer::chain_to_env(chain));
-    let status = command.status()?;
-    Ok(ExitCode::from(
-        status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .unwrap_or(1),
-    ))
 }
 
 fn panic_text(payload: &(dyn Any + Send)) -> String {
@@ -157,7 +168,10 @@ fn open_window(kind: RendererKind, initial: Option<PathBuf>, first_run: bool) ->
         .with_min_inner_size([800.0, 480.0])
         // Sin barra de título nativa: el título y los botones los dibuja la app.
         .with_decorations(false)
-        .with_drag_and_drop(true);
+        .with_drag_and_drop(true)
+        // Refuerza que la ventana se muestre y reciba el foco inicial (DWM / escritorio remoto).
+        .with_visible(true)
+        .with_active(true);
     if let Some(icon) = branding::window_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -172,7 +186,7 @@ fn open_window(kind: RendererKind, initial: Option<PathBuf>, first_run: bool) ->
         Box::new(move |cc| {
             // Solo se llega aquí si la ventana y el motor gráfico se crearon bien.
             renderer::remember(kind);
-            diagnostics::startup_log(&format!("ventana creada con el motor {}", kind.id()));
+            diagnostics::startup_log(&format!("ventana creada (motor {})", kind.id()));
             Ok(Box::new(app::ColibriApp::new(cc, initial, first_run)))
         }),
     )

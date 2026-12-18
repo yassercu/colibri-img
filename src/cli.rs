@@ -1,6 +1,8 @@
 //! Argumentos de línea de comandos.
 //!
 //! * `ColibriIMG.exe [imagen]`: abre la aplicación (Windows pasa `"%1"` al abrir una imagen).
+//! * `--safe`: abre con el motor por software (WARP), para equipos con drivers problemáticos.
+//! * `--diagnostico` (o `--diagnose`): guarda un informe de arranque y lo muestra, y sale.
 //! * `--install`: instala para el usuario actual (sin diálogo, sin administrador) y sale.
 //! * `--uninstall`: quita lo que instaló Colibri IMG y sale.
 
@@ -12,9 +14,13 @@ use std::path::PathBuf;
 pub enum Command {
     /// Abrir la aplicación, opcionalmente con una imagen.
     Open(Option<PathBuf>),
+    /// Abrir con el motor por software (WARP), opcionalmente con una imagen.
+    Safe(Option<PathBuf>),
     /// Instalar para el usuario y, si se indicó una imagen, abrirla con la copia instalada.
     Install(Option<PathBuf>),
     Uninstall,
+    /// Escribir y mostrar un informe de diagnóstico, y salir.
+    Diagnose,
 }
 
 /// Modo solicitado; el primero que aparece gana si se piden varios a la vez.
@@ -33,6 +39,8 @@ where
 {
     let mut image: Option<PathBuf> = None;
     let mut mode: Option<Mode> = None;
+    let mut safe = false;
+    let mut diagnose = false;
     for arg in args {
         match arg.to_str() {
             Some(flag) if flag.eq_ignore_ascii_case("--install") => {
@@ -40,6 +48,17 @@ where
             }
             Some(flag) if flag.eq_ignore_ascii_case("--uninstall") => {
                 mode.get_or_insert(Mode::Uninstall);
+            }
+            Some(flag)
+                if flag.eq_ignore_ascii_case("--safe") || flag.eq_ignore_ascii_case("--seguro") =>
+            {
+                safe = true;
+            }
+            Some(flag)
+                if flag.eq_ignore_ascii_case("--diagnostico")
+                    || flag.eq_ignore_ascii_case("--diagnose") =>
+            {
+                diagnose = true;
             }
             Some(flag) if flag.starts_with("--") => {}
             _ => {
@@ -49,9 +68,13 @@ where
             }
         }
     }
+    if diagnose {
+        return Command::Diagnose;
+    }
     match mode {
         Some(Mode::Install) => Command::Install(image),
         Some(Mode::Uninstall) => Command::Uninstall,
+        None if safe => Command::Safe(image),
         None => Command::Open(image),
     }
 }
@@ -115,6 +138,32 @@ mod tests {
             parse_strs(&["--raro", "a.png"]),
             Command::Open(Some(PathBuf::from("a.png")))
         );
+    }
+
+    #[test]
+    fn safe_flag_opens_with_software_renderer_and_keeps_image() {
+        let path = r"C:\Imágenes\foto.jpg";
+        assert_eq!(
+            parse_strs(&["--safe", path]),
+            Command::Safe(Some(PathBuf::from(path)))
+        );
+        assert_eq!(parse_strs(&["--SEGURO"]), Command::Safe(None));
+    }
+
+    #[test]
+    fn diagnose_flag_wins_over_other_options() {
+        assert_eq!(parse_strs(&["--diagnostico"]), Command::Diagnose);
+        assert_eq!(parse_strs(&["--DIAGNOSE", "a.png"]), Command::Diagnose);
+        assert_eq!(
+            parse_strs(&["--install", "--diagnostico"]),
+            Command::Diagnose
+        );
+    }
+
+    #[test]
+    fn install_and_uninstall_still_win_over_safe() {
+        assert_eq!(parse_strs(&["--safe", "--install"]), Command::Install(None));
+        assert_eq!(parse_strs(&["--safe", "--uninstall"]), Command::Uninstall);
     }
 
     #[test]

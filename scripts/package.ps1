@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Empaqueta la version release: dist\ColibriIMG.exe y dist\ColibriIMG-v<version>-windows-x64.zip
-  (con ColibriIMG.exe, README.md y LEEME.txt en la raiz). Comprueba antes que el .exe no importe
+  (con ColibriIMG.exe, ColibriIMG-modo-seguro.cmd, README.md y LEEME.txt en la raiz). Comprueba antes que el .exe no importe
   el runtime de Visual C++.
 #>
 $ErrorActionPreference = 'Stop'
@@ -15,7 +15,7 @@ Copy-Item $exe dist\ColibriIMG.exe -Force
 $stage = Join-Path $env:TEMP "colibri-pack-$version"
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $stage | Out-Null
-Copy-Item dist\ColibriIMG.exe, README.md, packaging\LEEME.txt $stage
+Copy-Item dist\ColibriIMG.exe, packaging\ColibriIMG-modo-seguro.cmd, README.md, packaging\LEEME.txt $stage
 $zip = "dist\ColibriIMG-v$version-windows-x64.zip"
 Remove-Item $zip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path "$stage\*" -DestinationPath $zip

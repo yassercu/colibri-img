@@ -1695,6 +1695,7 @@ impl eframe::App for ColibriApp {
         if !self.first_frame_traced {
             self.first_frame_traced = true;
             trace::milestone("primer fotograma (ui)");
+            crate::startup::mark_first_frame();
         }
         if trace::enabled()
             && let Some(cpu) = frame.info().cpu_usage

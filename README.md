@@ -32,6 +32,8 @@ Sin administrador y sin UAC: nunca se escribe en `Program Files` ni en `HKLM`.
 | Orden | Efecto |
 |---|---|
 | `ColibriIMG.exe [imagen]` | Abre la aplicación (así la invoca Windows con `"<exe>" "%1"`; admite rutas con espacios y acentos) |
+| `ColibriIMG.exe --safe [imagen]` (o `ColibriIMG-modo-seguro.cmd`) | Abre con el motor por software (WARP): útil si el equipo tiene drivers problemáticos y no aparece la ventana |
+| `ColibriIMG.exe --diagnostico [imagen]` (o `--diagnose`) | Guarda un informe en `%LOCALAPPDATA%\ColibriIMG\logs\diagnostico.txt` y lo muestra en un cuadro de diálogo |
 | `ColibriIMG.exe --install [imagen]` | Instala para el usuario actual sin diálogo y termina (código de salida 0 = correcto). Si se indica una imagen, la abre con la copia instalada al terminar |
 | `ColibriIMG.exe --uninstall` | Quita el acceso directo, las entradas de registro propias, `installed.json` y la copia instalada |
 
@@ -46,24 +48,44 @@ resultado queda en `%LOCALAPPDATA%\ColibriIMG\logs\install.log`.
 - Windows 10 u 11 de **64 bits (x64)**. Para ARM64: `rustup target add aarch64-pc-windows-msvc` y
   `cargo build --release --target aarch64-pc-windows-msvc` (la configuración de
   `.cargo/config.toml` ya enlaza el CRT de forma estática; no se ha probado en ARM).
-- Una GPU con DirectX 12 o Vulkan, o simplemente Windows 10/11: si no hay GPU compatible se
-  usa DirectX 12 por software (WARP) y, como último recurso, OpenGL.
+- Windows 10/11 con DirectX 12 (hardware), OpenGL o DirectX 12 por software (WARP, incluido en
+  el sistema). El motor hardware fuerza DX12 para evitar cuelgues con drivers Vulkan/GL defectuosos.
 - Todo lo necesario va dentro del `.exe` (logo, icono, fuentes); no escribe junto al `.exe`.
   Ajustes en `%APPDATA%\ColibriIMG`, cachés e informes en `%LOCALAPPDATA%\ColibriIMG`.
 
 ### Solución de problemas
 
-Si la aplicación no puede abrirse, muestra un cuadro de diálogo con el motivo y deja un informe en
-`%LOCALAPPDATA%\ColibriIMG\logs\crash.log`. Antes de rendirse prueba automáticamente tres motores
-gráficos (GPU con `wgpu`, DirectX 12 por software `wgpu-warp` y OpenGL `glow`) y recuerda el que
-funcionó en `%LOCALAPPDATA%\ColibriIMG\renderer.txt`.
+**Si no aparece ninguna ventana** (el proceso sigue en el Administrador de tareas):
+
+1. Ejecuta **`ColibriIMG-modo-seguro.cmd`** desde la carpeta donde descomprimiste el zip (o
+   `ColibriIMG.exe --safe`). Fuerza el motor por software WARP y suele resolver el problema.
+2. Revisa **`%LOCALAPPDATA%\ColibriIMG\logs\startup.log`**. Se escribe **siempre**, desde la
+   primera línea de `main`, con la versión, la arquitectura, el build de Windows, los argumentos y
+   cada etapa (`cadena de motores`, `antes de run_native`, `ventana creada`, `primer frame pintado`).
+   - Si contiene `cuelgue detectado antes del primer frame con motor X`, el watchdog relanzó
+     automáticamente la aplicación con el siguiente motor de la cadena.
+   - Si contiene `ventana creada` pero no `primer frame pintado`, el cuelgue ocurre ya dentro del
+     bucle de la interfaz.
+3. Ejecuta `ColibriIMG.exe --diagnostico` para generar `diagnostico.txt` con el sistema, los
+   motores probados y el contenido de los logs; envíalo si necesitas ayuda.
+4. **Si `startup.log` NO existe**, Windows (SmartScreen/Defender) o tu antivirus bloqueó el
+   archivo **antes de que se ejecutara**. Haz clic derecho en `ColibriIMG.exe` → Propiedades →
+   pestaña General → **Desbloquear** → Aplicar, o permite el archivo en Defender, y vuelve a
+   intentarlo. Un exe descargado de GitHub no está firmado y Windows puede advertirlo.
+
+Si la aplicación muestra un cuadro de error, el motivo también queda en
+`%LOCALAPPDATA%\ColibriIMG\logs\crash.log`. La cadena de arranque es **DX12 hardware (`wgpu`) →
+OpenGL (`glow`) → DX12 software (`wgpu-warp`)**; un watchdog de 12 s detecta cuelgues sin ventana
+y salta al siguiente motor. El motor que funcionó se recuerda en
+`%LOCALAPPDATA%\ColibriIMG\renderer.txt`.
 
 | Variable de entorno | Para qué |
 |---|---|
 | `COLIBRI_RENDERER=glow` (o `wgpu-warp`, `wgpu`; admite lista `wgpu-warp,glow`) | Forzar el motor gráfico; `wgpu` restablece el recordado |
-| `COLIBRI_LOG=1` | Registro de arranque en `%LOCALAPPDATA%\ColibriIMG\logs\startup.log` |
+| `COLIBRI_LOG=1` | Añade líneas de detalle a `startup.log` (las líneas mínimas se escriben siempre) |
 | `COLIBRI_NO_INSTALL=1` | No ofrecer la instalación |
 | `COLIBRI_TRACE=1` | Tiempos de carga en `stderr` |
+| `COLIBRI_TEST_HANG=1` | Prueba/soporte: acorta el watchdog a 250 ms para simular un cuelgue |
 ## Modos
 
 - **Vista** (por defecto): la imagen ocupa casi toda la ventana. Una barra flotante con iconos

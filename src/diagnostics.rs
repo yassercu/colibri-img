@@ -51,8 +51,24 @@ pub fn install_log_path() -> Option<PathBuf> {
     log_dir().map(|dir| dir.join(INSTALL_LOG))
 }
 
-fn startup_log_path() -> Option<PathBuf> {
+/// Informe de arranque: se escribe SIEMPRE, desde la primera línea de `main`.
+pub fn startup_log_path() -> Option<PathBuf> {
     log_dir().map(|dir| dir.join(STARTUP_LOG))
+}
+
+/// Últimas `max_lines` líneas de un informe, para incluirlas en el diagnóstico.
+pub fn log_tail(path: Option<PathBuf>, max_lines: usize) -> String {
+    let Some(path) = path else {
+        return "(sin informe)\n".to_owned();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return "(no se pudo leer el informe)\n".to_owned();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let mut tail = lines[start..].join("\n");
+    tail.push('\n');
+    tail
 }
 
 /// Fecha y hora UTC con el formato `2026-12-18 09:30:05 UTC`.
@@ -110,14 +126,18 @@ pub fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
     writeln!(file, "[{}] {line}", timestamp())
 }
 
-/// Registro de arranque; solo escribe con `COLIBRI_LOG=1`. Un fallo al escribir se ignora a
-/// propósito: el registro de depuración nunca debe impedir que la aplicación arranque.
+/// Registro de arranque: escribe SIEMPRE las líneas mínimas. Un fallo al escribir se ignora a
+/// propósito: el registro nunca debe impedir que la aplicación arranque.
 pub fn startup_log(message: &str) {
-    if !startup_log_enabled() {
-        return;
-    }
     if let Some(path) = startup_log_path() {
         let _ = append_line(&path, message);
+    }
+}
+
+/// Detalle extra de arranque; solo se escribe con `COLIBRI_LOG=1`.
+pub fn startup_log_detail(message: &str) {
+    if startup_log_enabled() {
+        startup_log(message);
     }
 }
 
@@ -148,9 +168,9 @@ pub fn fatal_message(detail: &str, log: Option<&Path>) -> String {
     format!(
         "Colibri IMG no pudo iniciarse.\n\nMotivo: {detail}\n\n{report}\n\n\
          Qué puedes probar:\n\
+         • Ejecutar ColibriIMG-modo-seguro.cmd (o ColibriIMG.exe --safe) para usar el motor por software.\n\
          • Actualizar el controlador de la tarjeta gráfica y reiniciar Windows.\n\
-         • Ejecutar con la variable COLIBRI_RENDERER=wgpu-warp (o glow) para forzar otro motor gráfico.\n\
-         • Enviar el informe anterior si necesitas ayuda."
+         • Enviar startup.log y crash.log de %LOCALAPPDATA%\\ColibriIMG\\logs si necesitas ayuda."
     )
 }
 
@@ -159,29 +179,39 @@ pub fn show_error_box(title: &str, text: &str) {
     if DIALOG_SHOWN.swap(true, Ordering::SeqCst) {
         return;
     }
-    message_box(title, text);
+    message_box(title, text, true);
+}
+
+/// Muestra un cuadro informativo (diagnóstico); no se bloquea por el guardia de errores.
+pub fn show_info_box(title: &str, text: &str) {
+    message_box(title, text, false);
 }
 
 #[cfg(windows)]
-fn message_box(title: &str, text: &str) {
+fn message_box(title: &str, text: &str, error: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+        MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
     };
     let wide = |value: &str| -> Vec<u16> { value.encode_utf16().chain(Some(0)).collect() };
     let (title, text) = (wide(title), wide(text));
+    let icon = if error {
+        MB_ICONERROR
+    } else {
+        MB_ICONINFORMATION
+    };
     // SAFETY: ambos búferes terminan en nulo y viven durante la llamada; el propietario es nulo.
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
             text.as_ptr(),
             title.as_ptr(),
-            MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+            MB_OK | icon | MB_SETFOREGROUND | MB_TOPMOST,
         );
     }
 }
 
 #[cfg(not(windows))]
-fn message_box(title: &str, text: &str) {
+fn message_box(title: &str, text: &str, _error: bool) {
     eprintln!("{title}: {text}");
 }
 
@@ -235,12 +265,33 @@ mod tests {
         assert!(text.contains("no pudo iniciarse"));
         assert!(text.contains("sin adaptador"));
         assert!(text.contains(r"C:\logs\crash.log"));
-        assert!(text.contains("COLIBRI_RENDERER"));
+        assert!(text.contains("--safe"));
+        assert!(text.contains("startup.log"));
     }
 
     #[test]
     fn fatal_message_without_log_says_so() {
         assert!(fatal_message("x", None).contains("No se pudo guardar un informe"));
+    }
+
+    #[test]
+    fn log_tail_returns_only_the_last_lines() {
+        let dir = std::env::temp_dir().join(format!("colibri-tail-{}", std::process::id()));
+        let path = dir.join("startup.log");
+        append_line(&path, "uno").expect("escribir");
+        append_line(&path, "dos").expect("escribir");
+        append_line(&path, "tres").expect("escribir");
+        let tail = log_tail(Some(path), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(tail.lines().count(), 2);
+        assert!(tail.contains("dos"));
+        assert!(tail.contains("tres"));
+        assert!(!tail.contains("uno"));
+    }
+
+    #[test]
+    fn log_tail_without_path_says_so() {
+        assert!(log_tail(None, 5).contains("sin informe"));
     }
 
     #[test]
