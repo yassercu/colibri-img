@@ -1,0 +1,78 @@
+# Dependabot configuration for security updates
+# Place in .github/dependabot.yml
+
+version: 2
+updates:
+  # Enable security updates for npm packages
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 10
+    # Security updates - automatically create PRs for vulnerable dependencies
+    allow:
+      - dependency-type: "direct"
+      - dependency-type: "indirect"
+    # Group security updates
+    groups:
+      security-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "security"
+    # Labels for security PRs
+    labels:
+      - "security"
+      - "dependencies"
+      - "automated"
+    # Assignees
+    assignees:
+      - "yassercu"
+    # Reviewers
+    reviewers:
+      - "yassercu"
+    # Commit message
+    commit-message:
+      prefix: "security"
+      include: "scope"
+
+  # Enable security updates for GitHub Actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 5
+    labels:
+      - "github-actions"
+      - "dependencies"
+      - "automated"
+    assignees:
+      - "yassercu"
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+
+  # Rust/Cargo for Rust projects
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 5
+    labels:
+      - "rust"
+      - "dependencies"
+      - "automated"
+    assignees:
+      - "yassercu"
+    commit-message:
+      prefix: "rust"
+      include: "scope"
